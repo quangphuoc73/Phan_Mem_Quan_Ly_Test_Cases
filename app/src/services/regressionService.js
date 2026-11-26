@@ -91,7 +91,7 @@ function get(id) {
   if (!set) throw notFound('Không tìm thấy bộ regression');
   const items = getDb()
     .prepare(
-      `SELECT i.*, t.code, t.title, t.status, t.priority tc_priority FROM regression_items i JOIN test_cases t ON t.id = i.test_case_id
+      `SELECT i.*, t.code, t.title, t.status, t.priority tc_priority, EXISTS (SELECT 1 FROM automation_scripts sc WHERE sc.test_case_id = t.id) has_script FROM regression_items i JOIN test_cases t ON t.id = i.test_case_id
        WHERE i.set_id = ? ORDER BY i.removed, CASE i.priority WHEN 'HIGH' THEN 0 WHEN 'MEDIUM' THEN 1 ELSE 2 END, t.code`
     )
     .all(id);

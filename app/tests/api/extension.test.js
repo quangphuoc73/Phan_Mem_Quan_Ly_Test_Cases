@@ -102,3 +102,40 @@ test('EXT-11 YC19 – QĐ5: chạy script tự động phải ghi vào một tes
   const approved = getDb().prepare("SELECT id FROM test_cases WHERE code = 'SAUCE-1-TC01'").get().id;
   assert.equal((await tester.post(`/api/testcases/${approved}/script/run`).send({})).status, 400);
 });
+
+test('EXT-12 YC19 – QĐ5: chạy script trong Test Run – kiểm tra đợt, quyền và đúng test TRƯỚC khi chạy; đợt báo test nào có script', async () => {
+  const qa = await as('qalead');
+  const tester = await as('tester');
+  const tc1 = getDb().prepare("SELECT id FROM test_cases WHERE code = 'SAUCE-1-TC01'").get().id;
+  const tc2 = getDb().prepare("SELECT id FROM test_cases WHERE code = 'SAUCE-1-TC02'").get().id;
+  await qa.post(`/api/testcases/${tc1}/script/generate`);
+  getDb().prepare('DELETE FROM automation_scripts WHERE test_case_id = ?').run(tc2);
+  const run = (await qa.post('/api/runs').send({ project_id: 2, name: 'EXT-12 chạy script', build: '1.0', environment: 'Local', test_case_ids: [tc1, tc2] })).body.run;
+  const item = (tc) => run.items.find((i) => i.test_case_id === tc);
+  const detail = (await qa.get(`/api/runs/${run.id}`)).body;
+  assert.equal(detail.items.find((i) => i.test_case_id === tc1).has_script, true);
+  assert.equal(detail.items.find((i) => i.test_case_id === tc2).has_script, false);
+
+  const runScript = (who, tc, it) => who.post(`/api/testcases/${tc}/script/run`).send({ run_id: run.id, item_id: it.id });
+  assert.equal((await runScript(qa, tc1, item(tc2))).status, 400); // script TC01 không được ghi vào dòng TC02
+  assert.equal((await runScript(tester, tc1, item(tc1))).status, 403); // tester chưa được giao
+  assert.equal((await runScript(qa, tc1, item(tc1))).status, 503); // qua kiểm tra, dừng vì worker tắt trong test
+  assert.equal((await qa.get(`/api/runs/${run.id}/executions`)).body.length, 0);
+});
+
+test('EXT-13 YC19: Chạy thử script không ghi kết quả; chưa có script thì báo; PO/BA không được chạy; danh sách test cho biết test nào có script', async () => {
+  const qa = await as('qalead');
+  const po = await as('poba');
+  const tc1 = getDb().prepare("SELECT id FROM test_cases WHERE code = 'SAUCE-1-TC01'").get().id;
+  const tc2 = getDb().prepare("SELECT id FROM test_cases WHERE code = 'SAUCE-1-TC02'").get().id;
+  await qa.post(`/api/testcases/${tc1}/script/generate`);
+  getDb().prepare('DELETE FROM automation_scripts WHERE test_case_id = ?').run(tc2);
+  const before = getDb().prepare('SELECT COUNT(*) n FROM test_executions').get().n;
+  assert.equal((await po.post(`/api/testcases/${tc1}/script/try`)).status, 403);
+  assert.equal((await qa.post(`/api/testcases/${tc2}/script/try`)).status, 404);
+  assert.equal((await qa.post(`/api/testcases/${tc1}/script/try`)).status, 503); // qua kiểm tra, dừng vì worker tắt trong test
+  assert.equal(getDb().prepare('SELECT COUNT(*) n FROM test_executions').get().n, before);
+  const list = (await qa.get('/api/testcases?project_id=2')).body;
+  assert.equal(list.find((t) => t.id === tc1).has_script, 1);
+  assert.equal(list.find((t) => t.id === tc2).has_script, 0);
+});

@@ -1,7 +1,7 @@
 // YC1: Requirement đồng bộ từ Jira (chỉ đọc), lịch sử phiên bản · YC8: nhận thay đổi, xử lý Cần kiểm tra
 // YC2: Sinh test case bằng AI · YC3: Gửi duyệt, Đã xem lại · YC15: Phân tích ảnh hưởng · YC17: Bộ regression
 import { state, api, esc, can, pill, fmtDate, toast, toastError, modal, bind, busy, options, LABEL } from '../core.js';
-import { openTestCase, testCaseForm, readTestCaseForm, openRecheck, flags } from './testcases.js';
+import { openTestCase, testCaseForm, readTestCaseForm, openRecheck, flags, scriptMark } from './testcases.js';
 import { proposalCards } from './proposals.js';
 import { updateReviewBadge, currentProject } from '../main.js';
 
@@ -204,7 +204,7 @@ export async function renderStoryDetail(page, id) {
         <tbody>${tcs.map((t) => `
           <tr class="clickable" data-id="${t.id}">
             ${can('testcase:write') ? `<td data-nocl>${draftLike(t) || t.needs_review ? `<input type="checkbox" class="sel" value="${t.id}" data-draft="${draftLike(t) ? 1 : ''}" data-flag="${t.needs_review ? 1 : ''}" aria-label="Chọn ${esc(t.code)}">` : ''}</td>` : ''}
-            <td class="mono">${esc(t.code)}</td><td>${esc(t.title)}</td>
+            <td class="mono">${esc(t.code)}${scriptMark(t)}</td><td>${esc(t.title)}</td>
             <td class="small">${t.acs.map((a) => `AC${acs.indexOf(a) + 1 || '?'}`).join(', ') || '<span class="pill RETURNED">chưa gán</span>'}</td>
             <td>${esc(t.type)}</td><td>${pill(t.source)}</td><td>${pill(t.status)}${flags(t)}</td>
             <td class="small">v${t.req_version}</td><td>${t.last_result ? pill(t.last_result) : '<span class="small muted">Chưa chạy</span>'}</td>

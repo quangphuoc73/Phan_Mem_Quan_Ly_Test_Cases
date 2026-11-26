@@ -14,13 +14,14 @@ const { badRequest, notFound, conflict } = require('../utils/errors');
 
 const EDITABLE = ['DRAFT', 'RETURNED', 'APPROVED'];
 
-const snapshot = ({ title, precondition, steps, expected_result, priority, type }) =>
-  JSON.stringify({ title, precondition, steps, expected_result, priority, type });
+// reqVersion: phiên bản requirement tại lúc viết nội dung này, dùng để biết test đã được sửa sau khi requirement đổi hay chưa (QĐ3)
+const snapshot = ({ title, precondition, steps, expected_result, priority, type }, reqVersion) =>
+  JSON.stringify({ title, precondition, steps, expected_result, priority, type, req_version: reqVersion });
 
-function addVersion(tcId, version, tc, userId, note) {
+function addVersion(tcId, version, tc, reqVersion, userId, note) {
   getDb()
     .prepare('INSERT INTO test_case_versions (test_case_id, version, snapshot, change_note, changed_by) VALUES (?, ?, ?, ?, ?)')
-    .run(tcId, version, snapshot(tc), note || null, userId);
+    .run(tcId, version, snapshot(tc, reqVersion), note || null, userId);
 }
 
 function nextCode(story) {
@@ -65,7 +66,7 @@ function list(f = {}) {
   return getDb()
     .prepare(
       `SELECT t.*, s.code story_code, s.title story_title, s.project_id, s.current_version story_version, p.name project_name,
-        ${LAST_RESULT} last_result, ${NEEDS_RETEST} needs_retest,
+        ${LAST_RESULT} last_result, ${NEEDS_RETEST} needs_retest, EXISTS (SELECT 1 FROM automation_scripts sc WHERE sc.test_case_id = t.id) has_script,
         (SELECT GROUP_CONCAT(ts.name, ', ') FROM test_suite_items si JOIN test_suites ts ON ts.id = si.suite_id WHERE si.test_case_id = t.id) suites
        FROM test_cases t JOIN user_stories s ON s.id = t.story_id JOIN projects p ON p.id = s.project_id
        ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
@@ -99,6 +100,27 @@ function checkAcs(story, acs) {
   return list;
 }
 
+// AC đang liên kết nhưng không còn trong phiên bản hiện tại của requirement (đã đổi hoặc bị bỏ)
+const staleAcs = (story, acs) => {
+  const valid = ac.parse(story.acceptance_criteria);
+  return acs.filter((a) => !valid.includes(a));
+};
+
+// QĐ3: requirement có thay đổi ảnh hưởng tới test sau lần cuối test được sửa hoặc được xem lại không.
+// Phiên bản test cũ chưa lưu req_version trong snapshot thì suy từ thời điểm lưu.
+function changedSinceLastEdit(tc, story) {
+  const db = getDb();
+  const last = db.prepare('SELECT snapshot, created_at FROM test_case_versions WHERE test_case_id = ? ORDER BY version DESC LIMIT 1').get(tc.id);
+  const written = !last ? tc.req_version : JSON.parse(last.snapshot).req_version
+    ?? db.prepare('SELECT MAX(version) v FROM requirement_versions WHERE story_id = ? AND created_at <= ?').get(story.id, last.created_at).v
+    ?? tc.req_version;
+  const base = db.prepare('SELECT * FROM requirement_versions WHERE story_id = ? AND version = ?').get(story.id, Math.max(written, tc.req_version));
+  if (!base) return false;
+  if (base.title !== story.title || base.description !== story.description) return true;
+  const { removed } = ac.diff(base.acceptance_criteria, story.acceptance_criteria);
+  return tc.acs.some((a) => removed.includes(a));
+}
+
 function setAcs(tcId, acs) {
   const db = getDb();
   db.prepare('DELETE FROM test_case_acs WHERE test_case_id = ?').run(tcId);
@@ -116,7 +138,7 @@ function insertTestCase(story, d, { source, aiLogId, proposalId, userId, note })
     source, aiLogId || null, proposalId || null, story.current_version, userId);
   const id = Number(info.lastInsertRowid);
   setAcs(id, d.acs || []);
-  addVersion(id, 1, d, userId, note);
+  addVersion(id, 1, d, story.current_version, userId, note);
   return id;
 }
 
@@ -167,7 +189,7 @@ function update(id, input, userId, extra = {}) {
       )
       .run(d.title, d.precondition || '', JSON.stringify(d.steps), d.expected_result, d.priority, d.type, version, extra.proposalId || null, id);
     if (acs) setAcs(id, acs);
-    addVersion(id, version, d, userId, input.change_note || extra.note || 'Cập nhật nội dung');
+    addVersion(id, version, d, story.current_version, userId, input.change_note || extra.note || 'Cập nhật nội dung');
   })();
   return get(id);
 }
@@ -193,6 +215,9 @@ function submit(ids) {
       const tc = get(id);
       if (!['DRAFT', 'RETURNED'].includes(tc.status)) throw conflict(`${tc.code} không ở trạng thái có thể gửi duyệt (QĐ3)`);
       if (!tc.acs.length) throw conflict(`${tc.code} chưa liên kết AC nào, chưa gửi duyệt được (QĐ3)`);
+      const story = getDb().prepare('SELECT * FROM user_stories WHERE id = ?').get(tc.story_id);
+      const stale = staleAcs(story, tc.acs);
+      if (stale.length) throw conflict(`${tc.code} đang liên kết AC đã đổi hoặc bị bỏ, gán lại AC trước khi gửi duyệt (QĐ3): ${stale[0]}`);
       getDb().prepare("UPDATE test_cases SET status = 'PENDING_REVIEW', updated_at = datetime('now','localtime') WHERE id = ?").run(id);
       return tc.code;
     })
@@ -200,14 +225,18 @@ function submit(ids) {
 }
 
 // YC4 – QĐ4: chỉ QA Lead duyệt (kiểm tra ở middleware), chỉ test Chờ duyệt; trả lại phải có ghi chú.
-// Bản sửa được duyệt thì gỡ cờ Cần xem lại và nâng phiên bản requirement đã liên kết [R5]
+// Bản sửa được duyệt thì gỡ cờ Cần xem lại và nâng phiên bản requirement đã liên kết [R5].
+// Requirement đổi sau khi nội dung đang chờ duyệt được viết thì duyệt không gỡ cờ: phải Đã xem lại hoặc sửa tiếp (QĐ3)
 function review(id, { decision, note }, reviewerId) {
   if (!['APPROVED', 'RETURNED'].includes(decision)) throw badRequest('Quyết định không hợp lệ');
   if (decision === 'RETURNED' && !String(note || '').trim()) throw badRequest('Trả lại test case bắt buộc phải có ghi chú (QĐ4)');
   const tc = get(id);
   if (tc.status !== 'PENDING_REVIEW') throw conflict('Test case không ở trạng thái chờ duyệt (QĐ4)');
   getDb().transaction(() => {
-    if (decision === 'APPROVED') {
+    const story = getDb().prepare('SELECT * FROM user_stories WHERE id = ?').get(tc.story_id);
+    if (decision === 'APPROVED' && tc.needs_review && changedSinceLastEdit(tc, story)) {
+      getDb().prepare("UPDATE test_cases SET status = 'APPROVED', updated_at = datetime('now','localtime') WHERE id = ?").run(id);
+    } else if (decision === 'APPROVED') {
       getDb()
         .prepare(`UPDATE test_cases SET status = 'APPROVED', needs_review = 0, review_reason = NULL, req_version = ?,
           updated_at = datetime('now','localtime') WHERE id = ?`)
@@ -221,7 +250,7 @@ function review(id, { decision, note }, reviewerId) {
 }
 
 // YC3 – QĐ3 [2.2] [D1] [R5]: Đã xem lại (test vẫn đúng). Bắt buộc lý do; được chọn nhiều test, một lý do chung;
-// một test thì được gán lại AC. Lưu người xác nhận, phiên bản requirement, lý do, thời điểm; gỡ cờ; nâng mốc phiên bản.
+// một test thì được gán lại AC. AC liên kết đã đổi thì phải xác nhận từng test và gán lại AC, để lần đổi sau test vẫn được gắn cờ. Lưu người xác nhận, phiên bản requirement, lý do, thời điểm; gỡ cờ; nâng mốc phiên bản.
 const recheckSchema = z.object({
   ids: z.array(z.coerce.number().int().positive()).min(1, 'Chưa chọn test case nào'),
   reason: z.string().trim().min(3, 'Đã xem lại bắt buộc ghi lý do (QĐ3)').max(1000),
@@ -238,12 +267,12 @@ function recheck(input, userId) {
       const tc = get(id);
       if (!tc.needs_review) throw conflict(`${tc.code} không có cờ Cần xem lại`);
       const story = db.prepare('SELECT * FROM user_stories WHERE id = ?').get(tc.story_id);
-      if (d.acs) setAcs(id, checkAcs(story, d.acs));
-      else {
-        // AC không còn trong phiên bản hiện tại thì bỏ liên kết (đã xác nhận test vẫn đúng)
-        const valid = ac.parse(story.acceptance_criteria);
-        setAcs(id, tc.acs.filter((a) => valid.includes(a)));
-      }
+      const stale = staleAcs(story, tc.acs);
+      if (!d.acs && stale.length) throw badRequest(`${tc.code} liên kết AC đã đổi hoặc bị bỏ, phải xác nhận từng test và gán lại AC (QĐ3): ${stale[0]}`);
+      const acs = d.acs ? checkAcs(story, d.acs) : tc.acs;
+      const draftWithoutAc = !tc.acs.length && ['DRAFT', 'RETURNED'].includes(tc.status);
+      if (!acs.length && !draftWithoutAc) throw badRequest(`${tc.code} phải liên kết ít nhất 1 AC của phiên bản hiện tại (QĐ3)`);
+      setAcs(id, acs);
       db.prepare('UPDATE test_cases SET needs_review = 0, review_reason = NULL, req_version = ? WHERE id = ?').run(story.current_version, id);
       db.prepare('INSERT INTO recheck_logs (test_case_id, user_id, req_version, reason, batch_id) VALUES (?, ?, ?, ?, ?)')
         .run(id, userId, story.current_version, d.reason, batch);

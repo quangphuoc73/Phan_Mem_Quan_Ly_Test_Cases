@@ -167,6 +167,71 @@ test('IT-40 QĐ3 [A1] [R5]: AC đổi – test cần sửa thì sửa, duyệt l
   assert.equal((await tester.post('/api/testcases/recheck').send({ ids: [t1.id, t2.id], reason: 'x'.repeat(5), acs: [newAc] })).status, 400);
 });
 
+test('IT-40a QĐ3: Đã xem lại test có AC đã đổi – phải xác nhận từng test, gán lại ít nhất 1 AC, lần đổi sau vẫn bị gắn cờ', async () => {
+  const tester = await as('tester');
+  const story = createStory();
+  const [a1, a2] = story.acs;
+  const t = approvedTest(story, { acs: [a2] });
+  const other = approvedTest(story, { acs: [a1], title: 'Kiểm tra dung lượng hóa đơn' });
+  const newAc = 'Bắt buộc chọn thú cưng còn hiệu lực hợp đồng';
+  changeRequirement(story, { acceptance_criteria: story.acceptance_criteria.replace(a2, newAc) });
+  const reason = 'Chỉ đổi cách diễn đạt';
+  for (const body of [{ ids: [t.id], reason }, { ids: [t.id], reason, acs: [] }, { ids: [t.id], reason, acs: [a2] }]) {
+    assert.equal((await tester.post('/api/testcases/recheck').send(body)).status, 400);
+  }
+  assert.equal(tcRow(t.id).needs_review, 1, 'bị chặn thì cờ vẫn còn');
+  assert.equal((await tester.post('/api/testcases/recheck').send({ ids: [t.id], reason, acs: [newAc] })).status, 200);
+  assert.deepEqual((await tester.get(`/api/testcases/${t.id}`)).body.acs, [newAc]);
+  // Lần đổi sau test vẫn được theo dõi; xác nhận hàng loạt bị chặn và không gỡ cờ test nào
+  changeRequirement(story, { title: 'Gửi yêu cầu bồi thường trực tuyến' });
+  const cur = getDb().prepare('SELECT acceptance_criteria c FROM user_stories WHERE id = ?').get(story.id).c;
+  changeRequirement(story, { acceptance_criteria: cur.replace(newAc, 'Bắt buộc chọn thú cưng và ngày khám') });
+  assert.equal(tcRow(t.id).needs_review, 1);
+  assert.equal((await tester.post('/api/testcases/recheck').send({ ids: [other.id, t.id], reason })).status, 400);
+  assert.deepEqual([tcRow(other.id).needs_review, tcRow(t.id).needs_review], [1, 1]);
+});
+
+test('IT-40b QĐ3, QĐ4: requirement đổi khi test đang Chờ duyệt – duyệt nội dung cũ không gỡ cờ, không nâng phiên bản; sửa rồi duyệt mới gỡ', async () => {
+  const tester = await as('tester');
+  const qa = await as('qalead');
+  const story = createStory();
+  const ac2 = story.acs[1];
+  const body = manual(story.id, { acs: [ac2] });
+  const id = (await tester.post('/api/testcases').send(body)).body.id;
+  const untouched = (await tester.post('/api/testcases').send(manual(story.id, { title: 'Kiểm tra hiển thị mã', acs: [story.acs[2]] }))).body.id;
+  await tester.post('/api/testcases/submit').send({ ids: [id, untouched] });
+  const newAc = 'Bắt buộc chọn thú cưng còn hiệu lực hợp đồng';
+  changeRequirement(story, { acceptance_criteria: story.acceptance_criteria.replace(ac2, newAc) });
+  const kept = await qa.post(`/api/testcases/${id}/review`).send({ decision: 'APPROVED' });
+  assert.equal(kept.status, 200);
+  assert.equal(kept.body.status, 'APPROVED');
+  assert.equal(kept.body.needs_review, true);
+  assert.equal(tcRow(id).req_version, 1);
+  const free = (await qa.post(`/api/testcases/${untouched}/review`).send({ decision: 'APPROVED' })).body;
+  assert.deepEqual([free.needs_review, free.req_version], [false, 2], 'test không liên quan duyệt như bình thường');
+  // Sửa theo AC mới rồi duyệt; thay đổi sau đó ở AC khác không giữ cờ lại
+  await tester.put(`/api/testcases/${id}`).send({ expected_result: 'Báo lỗi hợp đồng hết hạn', acs: [newAc] });
+  await tester.post('/api/testcases/submit').send({ ids: [id] });
+  const cur = getDb().prepare('SELECT acceptance_criteria c FROM user_stories WHERE id = ?').get(story.id).c;
+  changeRequirement(story, { acceptance_criteria: cur.replace('Tải lên hóa đơn tối đa 10 MB', 'Tải lên hóa đơn tối đa 20 MB') });
+  const done = (await qa.post(`/api/testcases/${id}/review`).send({ decision: 'APPROVED' })).body;
+  assert.deepEqual([done.needs_review, done.req_version], [false, 3]);
+});
+
+test('IT-40c QĐ3: test còn liên kết AC đã đổi hoặc bị bỏ thì chưa gửi duyệt được, gán lại AC mới gửi được', async () => {
+  const tester = await as('tester');
+  const story = createStory();
+  const ac2 = story.acs[1];
+  const id = (await tester.post('/api/testcases').send(manual(story.id, { acs: [ac2] }))).body.id;
+  const newAc = 'Bắt buộc chọn thú cưng còn hiệu lực hợp đồng';
+  changeRequirement(story, { acceptance_criteria: story.acceptance_criteria.replace(ac2, newAc) });
+  const blocked = await tester.post('/api/testcases/submit').send({ ids: [id] });
+  assert.equal(blocked.status, 409);
+  assert.match(blocked.body.error, /gán lại AC/);
+  await tester.put(`/api/testcases/${id}`).send({ expected_result: 'Báo lỗi hợp đồng hết hạn', acs: [newAc] });
+  assert.equal((await tester.post('/api/testcases/submit').send({ ids: [id] })).status, 200);
+});
+
 test('IT-41 YC7 – QĐ7: tra cứu kết hợp điều kiện (AND), từ khóa theo mã và tiêu đề, lọc cờ Cần xem lại và Test Suite', async () => {
   const tester = await as('tester');
   const story = createStory();

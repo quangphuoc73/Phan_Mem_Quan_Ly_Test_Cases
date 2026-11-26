@@ -30,8 +30,9 @@ export async function renderReview(page) {
     const ids = [...page.querySelectorAll('.rv-sel:checked')].map((c) => Number(c.value));
     if (!ids.length) return toast('Chưa chọn test case nào', 'error');
     try {
-      for (const id of ids) await api(`/testcases/${id}/review`, { method: 'POST', body: { decision: 'APPROVED', note: 'Duyệt hàng loạt' } });
-      toast(`Đã duyệt ${ids.length} test case`, 'success');
+      let flagged = 0;
+      for (const id of ids) flagged += (await api(`/testcases/${id}/review`, { method: 'POST', body: { decision: 'APPROVED', note: 'Duyệt hàng loạt' } })).needs_review ? 1 : 0;
+      toast(`Đã duyệt ${ids.length} test case${flagged ? `, ${flagged} test vẫn còn cờ Cần xem lại` : ''}`, 'success');
       updateReviewBadge();
       reload();
     } catch (e) {

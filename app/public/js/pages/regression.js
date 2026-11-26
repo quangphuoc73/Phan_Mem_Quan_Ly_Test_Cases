@@ -1,6 +1,6 @@
 // YC17 – BM16, QĐ17: AI đề xuất bộ regression; QA Lead thêm, bớt (bỏ test bắt buộc phải ghi lý do) và xác nhận → Test Run Regression
 import { api, esc, can, pill, toast, toastError, modal, bind, busy, options } from '../core.js';
-import { openTestCase } from './testcases.js';
+import { openTestCase, scriptMark } from './testcases.js';
 
 // Người được giao trong Test Run: QA Lead hoặc Tester là thành viên dự án (QĐ14)
 export async function assignees(projectId) {
@@ -30,7 +30,7 @@ export async function renderRegression(page, id) {
     <div class="table-wrap"><table>
       <thead><tr><th>Mã</th><th>Tiêu đề</th><th>Ưu tiên</th><th>Lý do</th><th>Nguồn</th><th>Điều kiện chạy</th>${edit ? '<th></th>' : ''}</tr></thead>
       <tbody>${items.map((i) => `<tr class="${i.removed ? 'muted' : ''}" data-tc="${i.test_case_id}">
-        <td class="mono clickable" data-open>${esc(i.code)}</td><td>${esc(i.title)}${i.mandatory ? ' <span class="pill LINKED">bắt buộc</span>' : ''}</td>
+        <td class="mono clickable" data-open>${esc(i.code)}${scriptMark(i)}</td><td>${esc(i.title)}${i.mandatory ? ' <span class="pill LINKED">bắt buộc</span>' : ''}</td>
         <td>${pill(i.priority)}</td><td class="small">${esc(i.reason || '')}${i.removed ? `<div><b>Đã bỏ:</b> ${esc(i.remove_reason || '')}</div>` : ''}</td>
         <td>${pill(i.origin)}</td><td>${i.blocked_reason ? `<span class="pill NEEDS_CHECK">${esc(i.blocked_reason)}</span>` : '<span class="pill NORMAL">Đủ điều kiện</span>'}</td>
         ${edit ? `<td>${i.removed ? `<button class="btn sm" data-restore="${i.test_case_id}">Đưa lại</button>` : `<button class="btn sm danger" data-remove="${i.test_case_id}" data-mand="${i.mandatory ? 1 : ''}">Bỏ</button>`}</td>` : ''}

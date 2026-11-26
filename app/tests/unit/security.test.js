@@ -68,3 +68,11 @@ test('a', async ({ page }) => { await page.goto('https://example.com'); await ex
 test('UT-12 kiểm tra tĩnh yêu cầu có khối test()', () => {
   assert.ok(staticCheck("const { test } = require('@playwright/test');").includes('phải có ít nhất 1 khối test()'));
 });
+
+test('UT-35 kiểm tra tĩnh: script chỉ được require @playwright/test và file tài khoản test', () => {
+  const head = "const { test } = require('@playwright/test');\n";
+  const body = "\ntest('a', async ({ page }) => { await page.goto('/'); });";
+  assert.deepEqual(staticCheck(`${head}const accounts = require('../../test-data/accounts');${body}`), []);
+  assert.ok(staticCheck(`${head}const c = require('../../../app/src/config');${body}`).some((p) => /chỉ được require/.test(p)));
+  assert.ok(staticCheck(`${head}const x = require('lodash');${body}`).some((p) => /chỉ được require/.test(p)));
+});

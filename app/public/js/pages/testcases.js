@@ -46,6 +46,9 @@ export function readTestCaseForm(root) {
 }
 
 // Cờ Cần xem lại (QĐ3) và chờ kiểm thử lại (QĐ18) hiển thị cạnh trạng thái
+// YC19: nhãn 🎭 cạnh mã test khi test đã có script Playwright
+export const scriptMark = (t) => (feature('script') && t.has_script ? ' <span title="Đã có script Playwright" aria-label="Đã có script">🎭</span>' : '');
+
 export const flags = (t) =>
   `${t.needs_review ? ` <span class="pill flag" title="Requirement đã đổi: ${esc(LABEL[t.review_reason] || '')}">⚑ Cần xem lại</span>` : ''}${t.needs_retest ? ' <span class="pill WAITING">🔁 Chờ kiểm thử lại</span>' : ''}`;
 
@@ -60,7 +63,8 @@ export function openRecheck(tests, onDone, { acs = [] } = {}) {
       ${single ? '' : `<p class="small">${tests.map((t) => `<span class="mono">${esc(t.code)}</span>`).join(', ')}</p>`}
       <div class="field"><label>Lý do test vẫn đúng * ${single ? '' : '<span class="hint">(một lý do chung cho các test đã chọn)</span>'}</label>
         <textarea name="reason" rows="3" required minlength="3" maxlength="1000" placeholder="VD: Chỉ đổi câu chữ mô tả, không ảnh hưởng các bước"></textarea></div>
-      ${single && acs.length ? `<fieldset class="ac-pick card" style="padding:10px 14px"><legend class="small"><b>Gán lại AC</b> <span class="hint">(AC của phiên bản hiện tại)</span></legend>
+      ${single?.acs.some((a) => !acs.includes(a)) ? `<div class="alert warn">AC đang liên kết đã đổi hoặc bị bỏ: ${single.acs.filter((a) => !acs.includes(a)).map((a) => `<b>${esc(a)}</b>`).join('; ')}. Chọn lại AC tương ứng để lần đổi sau test vẫn được gắn cờ.</div>` : ''}
+      ${single && acs.length ? `<fieldset class="ac-pick card" style="padding:10px 14px"><legend class="small"><b>Gán lại AC</b> <span class="hint">(AC của phiên bản hiện tại, chọn ít nhất 1)</span></legend>
         ${acs.map((a, i) => `<label><input type="checkbox" name="acs" value="${esc(a)}" ${single.acs.includes(a) ? 'checked' : ''}> <span><b>AC${i + 1}.</b> ${esc(a)}</span></label>`).join('')}</fieldset>` : ''}
     </form>`,
     foot: '<button class="btn" data-close>Hủy</button><button class="btn primary" id="rc-save">✔ Xác nhận đã xem lại</button>',
@@ -137,10 +141,18 @@ function executionsView(list) {
       <td>${e.fix_id ? `${pill(e.fix_status)}<div class="small muted">build ${esc(e.fix_build)} · ${esc(e.fixed_by_name || '')}</div>` : ''}</td></tr>`).join('')}</tbody></table></div>`;
 }
 
-export async function openTestCase(id, onChange = () => {}) {
+// Kết quả Chạy thử script: không phải kết quả chính thức nên không có trong tab Lần chạy
+function tryView(r) {
+  return `<div class="alert ${r.result === 'PASS' ? 'success' : 'danger'}"><b>Chạy thử: ${esc(r.result)}</b> · ${(r.duration_ms / 1000).toFixed(1)} s
+    ${r.screenshot ? ` · <a href="${esc(r.screenshot)}" target="_blank" rel="noopener">ảnh lỗi ↗</a>` : ''} · <span class="small">không ghi vào Test Run</span>
+    <pre class="code" style="white-space:pre-wrap;max-height:200px;overflow:auto;margin:6px 0 0">${esc(r.log)}</pre></div>`;
+}
+
+export async function openTestCase(id, onChange = () => {}, { tab: startTab } = {}) {
   const m = modal({ title: 'Test case', wide: true, body: '<div class="empty"><span class="spinner dark"></span></div>' });
-  let tab = 'detail';
   const withScript = feature('script');
+  let tab = startTab === 'script' && withScript ? 'script' : 'detail';
+  let tryResult = null; // kết quả Chạy thử gần nhất, chỉ hiện trong hộp thoại, không lưu
 
   async function draw() {
     const [t, h, script] = await Promise.all([
@@ -178,21 +190,24 @@ export async function openTestCase(id, onChange = () => {}) {
     } else {
       body += t.status !== 'APPROVED'
         ? '<div class="alert warn">Chỉ sinh script cho test case đã được duyệt.</div>'
-        : `<div class="alert info">YC19 (phần mở rộng): AI chuyển các bước thành script <b>Playwright</b>. Kết quả chạy tự động được ghi vào một test trong Test Run (QĐ5).
+        : `<div class="alert info">YC19 (phần mở rộng): AI chuyển các bước thành script <b>Playwright</b>. <b>Chạy thử</b> để kiểm tra script chạy được không;
+           kết quả chạy thử không được ghi lại. Kết quả chính thức chạy trong Test Run (QĐ5).
            ${t.base_url ? `URL cần test: <code>${esc(t.base_url)}</code>` : '<br>⚠️ Dự án chưa khai báo URL ứng dụng cần test.'}</div>
           <div class="row mb">
             ${can('ai:use') ? `<button class="btn ai" id="sc-gen">✨ ${script ? 'Sinh lại script' : 'Sinh script Playwright bằng AI'}</button>` : ''}
             ${script && can('testcase:write') ? '<button class="btn" id="sc-save">💾 Lưu chỉnh sửa</button>' : ''}
             ${script ? '<button class="btn" id="sc-dl">⬇️ Tải file .spec.js</button>' : ''}
+            ${script && can('run:write') ? '<button class="btn primary" id="sc-try" title="Chạy script ngay, không ghi kết quả vào Test Run">▶ Chạy thử</button>' : ''}
           </div>
+          ${tryResult ? tryView(tryResult) : ''}
           ${script?.warnings?.length ? `<div class="alert danger">Script sẽ bị chặn khi chạy: ${esc(script.warnings.join('; '))}</div>` : ''}
           ${script ? `<textarea class="code" id="sc-code" spellcheck="false" aria-label="Mã nguồn script">${esc(script.code)}</textarea>` : '<p class="muted">Chưa có script.</p>'}`;
     }
     m.el.querySelector('.modal-body').innerHTML = body;
-    wire(t, story);
+    wire(t, story, script);
   }
 
-  function wire(t, story) {
+  function wire(t, story, script) {
     const el = m.el;
     bind(el, '[data-tab]', 'click', (_e, b) => ((tab = b.dataset.tab), draw().catch(toastError)));
     const act = (sel, fn) => el.querySelector(sel)?.addEventListener('click', async (e) => {
@@ -235,8 +250,9 @@ export async function openTestCase(id, onChange = () => {}) {
       onChange();
     });
     const review = (decision) => async (b) => {
-      await busy(b, () => api(`/testcases/${id}/review`, { method: 'POST', body: { decision, note: el.querySelector('#rv-note').value } }));
-      await changed(decision === 'APPROVED' ? 'Đã duyệt test case' : 'Đã trả lại test case');
+      const r = await busy(b, () => api(`/testcases/${id}/review`, { method: 'POST', body: { decision, note: el.querySelector('#rv-note').value } }));
+      await changed(decision !== 'APPROVED' ? 'Đã trả lại test case'
+        : r.needs_review ? 'Đã duyệt, vẫn còn cờ Cần xem lại vì requirement đổi sau khi test được viết' : 'Đã duyệt test case');
     };
     act('#rv-approve', review('APPROVED'));
     act('#rv-return', review('RETURNED'));
@@ -247,6 +263,17 @@ export async function openTestCase(id, onChange = () => {}) {
     act('#sc-save', async (b) => {
       await busy(b, () => api(`/testcases/${id}/script`, { method: 'PUT', body: { code: el.querySelector('#sc-code').value } }));
       await changed('Đã lưu script');
+    });
+    act('#sc-try', async (b) => {
+      const code = el.querySelector('#sc-code').value;
+      // Đang sửa dở thì lưu trước rồi chạy, để chạy đúng mã đang thấy
+      if (code !== script.code) {
+        if (!can('testcase:write')) return toast('Bạn chưa lưu được chỉnh sửa; hãy tải lại để chạy script đã lưu', 'error');
+        await api(`/testcases/${id}/script`, { method: 'PUT', body: { code } });
+      }
+      tryResult = await busy(b, () => api(`/testcases/${id}/script/try`, { method: 'POST' }), 'Đang chạy thử...');
+      toast(`Chạy thử: ${tryResult.result}`, tryResult.result === 'PASS' ? 'success' : 'error');
+      await draw();
     });
     act('#sc-dl', async () => download(await api(`/testcases/${id}/script/download`, { blob: true }), `${t.code}.spec.js`));
   }
@@ -303,7 +330,7 @@ export async function renderTestCases(page) {
     const tbody = page.querySelector('#tc-rows');
     tbody.innerHTML = list.map((t) => `
       <tr class="clickable" data-id="${t.id}">${can('testcase:write') ? `<td data-nocl>${t.needs_review ? `<input type="checkbox" class="rc-sel" value="${t.id}" aria-label="Chọn ${esc(t.code)}">` : ''}</td>` : ''}
-      <td class="mono">${esc(t.code)}</td><td>${esc(t.title)}</td><td>${esc(t.story_code)}</td>
+      <td class="mono">${esc(t.code)}${scriptMark(t)}</td><td>${esc(t.title)}</td><td>${esc(t.story_code)}</td>
       <td>${esc(t.type)}</td><td>${pill(t.priority)}</td><td>${pill(t.source)}</td><td>${pill(t.status)}${flags(t)}</td><td>v${t.version}</td>
       <td>${t.last_result ? pill(t.last_result) : '<span class="small muted">Chưa chạy</span>'}</td><td class="small">${esc(t.suites || '')}</td></tr>`).join('')
       || `<tr><td colspan="11" class="empty">Không có test case phù hợp</td></tr>`;

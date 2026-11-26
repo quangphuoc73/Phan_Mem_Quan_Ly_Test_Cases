@@ -281,6 +281,12 @@ if (config.features.script) {
     audit.log(req, 'AUTO_RUN', 'test_case', id(req), { result: r.execution.result });
     res.json(r);
   });
+  // Chạy thử, không ghi kết quả (QA Lead, Tester)
+  router.post('/testcases/:id/script/try', requirePermission('run:write'), async (req, res) => {
+    const r = await scripts.tryRun(id(req));
+    audit.log(req, 'AUTO_TRY', 'test_case', id(req), { result: r.result });
+    res.json(r);
+  });
   router.get('/testcases/:id/script/download', (req, res) => {
     const s = scripts.getByTestCase(id(req));
     if (!s) throw notFound('Test case chưa có script');

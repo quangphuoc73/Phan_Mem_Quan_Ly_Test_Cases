@@ -1,6 +1,9 @@
 // Mỗi file test chạy trong tiến trình riêng với CSDL SQLite trong bộ nhớ (:memory:)
 process.env.NODE_ENV = 'test';
 process.env.AI_PROVIDER = 'mock';
+// Kết quả test không phụ thuộc cờ ngoài MVP trong .env; extension.test.js tự bật trước khi nạp file này
+process.env.SCRIPT_ENABLED ??= 'false';
+process.env.SPRINT_ENABLED ??= 'false';
 
 const request = require('supertest');
 const { getDb } = require('../src/db');

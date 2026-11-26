@@ -23,8 +23,14 @@ const FORBIDDEN = [
   { re: /\bimport\s*\(/, msg: 'không được import động' },
 ];
 
+// Script chỉ được nạp thư viện Playwright và file tài khoản test của worker (tài khoản đọc từ automation/.env,
+// không nằm trong script và không gửi cho AI)
+const ALLOWED_REQUIRES = ['@playwright/test', '../../test-data/accounts'];
+
 function staticCheck(code) {
   const problems = FORBIDDEN.filter((f) => f.re.test(code)).map((f) => f.msg);
+  const other = [...code.matchAll(/require\(\s*['"]([^'"]+)['"]\s*\)/g)].map((m) => m[1]).filter((p) => !ALLOWED_REQUIRES.includes(p));
+  if (other.length && !problems.includes('không được dùng module hệ thống')) problems.push(`chỉ được require ${ALLOWED_REQUIRES.join(', ')}`);
   if (!/require\(['"]@playwright\/test['"]\)/.test(code)) problems.push('phải dùng @playwright/test');
   if (!/\btest\s*\(/.test(code)) problems.push('phải có ít nhất 1 khối test()');
   return problems;
@@ -97,12 +103,9 @@ function parseReport(out) {
   }
 }
 
-// YC19 (ngoài MVP): kết quả chạy tự động được ghi vào một test trong Test Run đang mở (QĐ5), giống ghi thủ công
-async function run(tcId, user, { run_id: runId, item_id: itemId } = {}) {
-  if (!runId || !itemId) throw badRequest('Chọn Test Run và test trong đợt để ghi kết quả chạy tự động (QĐ5)');
-  const tc = testCases.get(tcId);
-  if (tc.status !== 'APPROVED') throw conflict('Chỉ chạy test case đã được duyệt (QĐ5)');
-  const script = getByTestCase(tcId);
+// Chạy script đã lưu của test case bằng worker Playwright; trả kết quả, log, ảnh lỗi. Không ghi vào CSDL.
+async function execute(tc) {
+  const script = getByTestCase(tc.id);
   if (!script) throw notFound('Test case chưa có script, hãy sinh script trước');
   const problems = staticCheck(script.code);
   if (problems.length) throw badRequest(`Script bị chặn vì lý do an toàn: ${problems.join('; ')}`);
@@ -144,12 +147,34 @@ async function run(tcId, user, { run_id: runId, item_id: itemId } = {}) {
       screenshot = `/screenshots/${name}`;
     }
   }
-  return runs.record(runId, itemId, { result, note: `Chạy tự động bằng Playwright` }, user, {
+  return { result, log, screenshot, duration_ms: duration };
+}
+
+// YC19 (ngoài MVP): kết quả chạy tự động được ghi vào một test trong Test Run đang mở (QĐ5), giống ghi thủ công
+async function run(tcId, user, { run_id: runId, item_id: itemId } = {}) {
+  if (!runId || !itemId) throw badRequest('Chọn Test Run và test trong đợt để ghi kết quả chạy tự động (QĐ5)');
+  // Kiểm tra đợt, quyền và test trong đợt TRƯỚC khi chạy, để không chạy xong mới bị từ chối hoặc ghi nhầm test
+  const { item } = runs.recordableItem(runId, itemId, user);
+  if (item.test_case_id !== Number(tcId)) throw badRequest('Test trong đợt không khớp với test case của script');
+  const tc = testCases.get(tcId);
+  if (tc.status !== 'APPROVED') throw conflict('Chỉ chạy test case đã được duyệt (QĐ5)');
+  const { result, log, screenshot, duration_ms } = await execute(tc);
+  const rec = runs.record(runId, itemId, { result, note: `Chạy tự động bằng Playwright` }, user, {
     run_type: 'AUTO',
     log,
     screenshot,
-    duration_ms: duration,
+    duration_ms,
   });
+  // Script gắn với test case, không gắn phiên bản: test đã sửa sau khi vào đợt thì script có thể theo phiên bản mới
+  if (tc.version > item.tc_version) rec.warnings.push(`Đợt cố định ${tc.code} v${item.tc_version}, script có thể đã theo phiên bản mới v${tc.version}`);
+  return rec;
 }
 
-module.exports = { generate, save, run, getByTestCase, staticCheck, runnerAvailable };
+// Chạy thử: kiểm tra script có chạy được không, ngay sau khi sinh hoặc sửa. KHÔNG ghi kết quả,
+// không tính vào báo cáo; kết quả chính thức phải chạy trong Test Run (QĐ5)
+async function tryRun(tcId) {
+  const tc = testCases.get(tcId);
+  return { ...(await execute(tc)), dry_run: true };
+}
+
+module.exports = { generate, save, run, tryRun, getByTestCase, staticCheck, runnerAvailable };

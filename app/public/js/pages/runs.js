@@ -1,5 +1,5 @@
 // YC14 – BM13, QĐ14: Test Run và phân công · YC5 – BM4, QĐ5: ghi kết quả chạy test trong Test Run
-import { state, api, esc, can, pill, fmtDate, toast, toastError, modal, bind, busy, options, runTypeLabel, linkLabels } from '../core.js';
+import { state, api, esc, can, pill, fmtDate, toast, toastError, modal, bind, busy, options, runTypeLabel, linkLabels, feature } from '../core.js';
 import { openTestCase } from './testcases.js';
 import { assignees } from './regression.js';
 
@@ -137,6 +137,15 @@ export async function renderRunDetail(page, id) {
   const manage = can('testrun:manage') && open;
   const people = manage ? await assignees(run.project_id) : [];
   const canRecord = (i) => open && can('run:write') && (state.user.role === 'QA_LEAD' || i.assignee_id === state.user.id);
+  // YC19 (ngoài MVP, SCRIPT_ENABLED): chạy script Playwright và ghi kết quả vào đúng test trong đợt
+  const withScript = feature('script');
+  const runnable = withScript ? run.items.filter((i) => canRecord(i) && i.has_script) : [];
+  const scriptBtn = (i) => (withScript && canRecord(i) && i.has_script
+    ? `<button class="btn sm" data-script="${i.id}" title="Chạy script Playwright, ghi kết quả vào đợt">▶ Chạy script</button>` : '');
+  // Cột Script: biết ngay test nào có script; bấm để mở tab Script của test case (xem, sinh, chạy thử)
+  const scriptCell = (i) => (i.has_script
+    ? `<button class="btn sm" data-script-open="${i.test_case_id}" title="Xem, sửa, chạy thử script">🎭 Có</button>`
+    : `<span class="small muted">Chưa có</span>${can('ai:use') ? ` <button class="btn sm ai" data-script-open="${i.test_case_id}" title="Mở tab Script để sinh script bằng AI">✨ Sinh</button>` : ''}`);
 
   page.innerHTML = `
     <div class="page-head">
@@ -147,6 +156,7 @@ export async function renderRunDetail(page, id) {
           · lập bởi ${esc(run.created_by_name || '')}${run.closed_at ? ` · đóng bởi ${esc(run.closed_by_name || '')} ${esc(fmtDate(run.closed_at))}` : ''}</p></div>
       <div class="row">
         <a class="btn" href="#/dashboard" id="run-report">📊 Báo cáo đợt</a>
+        ${runnable.length ? `<button class="btn" id="run-scripts" title="Chạy lần lượt script của các test có script mà bạn được ghi kết quả">▶ Chạy script cả đợt (${runnable.length})</button>` : ''}
         ${manage ? `<button class="btn" id="run-edit">✏️ Sửa thông tin</button><button class="btn" id="run-add">＋ Thêm test</button><button class="btn danger" id="run-close">Đóng đợt</button>` : ''}
       </div>
     </div>
@@ -157,28 +167,64 @@ export async function renderRunDetail(page, id) {
       <div class="card stat"><div class="label">Blocked</div><div class="value">${run.progress.BLOCKED}</div></div>
     </div>
     <div class="table-wrap mt"><table>
-      <thead><tr><th>Mã</th><th>Tiêu đề</th><th>Phiên bản chạy</th><th>Người được giao</th><th>Kết quả gần nhất trong đợt</th><th>Cảnh báo</th><th></th></tr></thead>
+      <thead><tr><th>Mã</th><th>Tiêu đề</th><th>Phiên bản chạy</th><th>Người được giao</th><th>Kết quả gần nhất trong đợt</th>${withScript ? '<th>Script</th>' : ''}<th>Cảnh báo</th><th></th></tr></thead>
       <tbody>${run.items.map((i) => `<tr data-item="${i.id}">
         <td class="mono clickable" data-open="${i.test_case_id}">${esc(i.code)}</td><td style="min-width:200px">${esc(i.title)}<div class="small muted">${esc(i.story_code)}</div></td>
         <td>v${i.tc_version}${i.current_version > i.tc_version ? ` <span class="small muted">(hiện v${i.current_version})</span>` : ''}</td>
         <td>${manage ? `<select data-assign="${i.id}" style="min-width:190px" aria-label="Người được giao ${esc(i.code)}">${options(people, i.assignee_id, { empty: 'Chưa giao' })}</select>` : esc(i.assignee_name || '—')}</td>
-        <td>${i.last_result ? `${pill(i.last_result)}<div class="small muted">${esc(fmtDate(i.last_executed_at))}</div>` : '<span class="muted small">Chưa chạy</span>'}</td>
+        <td>${i.last_result ? `${pill(i.last_result)}<div class="small muted">${i.last_run_type === 'AUTO' ? '🤖 tự động · ' : ''}${esc(fmtDate(i.last_executed_at))}</div>` : '<span class="muted small">Chưa chạy</span>'}</td>
+        ${withScript ? `<td style="white-space:nowrap">${scriptCell(i)}</td>` : ''}
         <td>${i.warnings.length ? `<ul class="warn-list">${i.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}</td>
-        <td style="white-space:nowrap"><div class="row" style="gap:4px;flex-wrap:nowrap">${canRecord(i) ? `<button class="btn sm primary" data-record="${i.id}">Ghi kết quả</button>` : ''}
+        <td style="white-space:nowrap"><div class="row" style="gap:4px;flex-wrap:nowrap">${canRecord(i) ? `<button class="btn sm primary" data-record="${i.id}">Ghi kết quả</button>` : ''}${scriptBtn(i)}
           ${manage && !i.last_result ? `<button class="btn sm" data-remove="${i.id}" title="Chỉ bỏ được test chưa có kết quả (QĐ3)">Bỏ</button>` : ''}</div></td>
-      </tr>`).join('') || '<tr><td colspan="7" class="empty">Đợt chưa có test</td></tr>'}</tbody>
+      </tr>`).join('') || `<tr><td colspan="${withScript ? 8 : 7}" class="empty">Đợt chưa có test</td></tr>`}</tbody>
     </table></div>
     <div class="card mt"><h3>Các lần ghi kết quả (${executions.length})</h3>
       ${executions.length ? `<div class="table-wrap"><table><thead><tr><th>Thời gian</th><th>Test</th><th>Phiên bản</th><th>Kết quả</th><th>Ghi chú / defect</th><th>Người chạy</th></tr></thead>
       <tbody>${executions.map((e) => `<tr><td class="small">${esc(fmtDate(e.executed_at))}</td><td class="mono">${esc(e.tc_code)}</td><td>v${e.tc_version}</td>
-        <td>${pill(e.result)}${e.retest_of ? '<div class="small muted">kiểm thử lại</div>' : ''}</td>
-        <td class="small">${esc(e.note || '')}${e.defect_code ? ` <span class="mono">${esc(e.defect_code)}</span>` : ''}${e.evidence_url ? ` · <a href="${esc(e.evidence_url)}" target="_blank" rel="noopener">bằng chứng ↗</a>` : ''}</td>
+        <td>${pill(e.result)}${e.retest_of ? '<div class="small muted">kiểm thử lại</div>' : ''}${e.run_type === 'AUTO' ? '<div class="small muted">🤖 tự động</div>' : ''}</td>
+        <td class="small">${esc(e.note || '')}${e.defect_code ? ` <span class="mono">${esc(e.defect_code)}</span>` : ''}${e.evidence_url ? ` · <a href="${esc(e.evidence_url)}" target="_blank" rel="noopener">bằng chứng ↗</a>` : ''}
+          ${e.screenshot ? ` · <a href="${esc(e.screenshot)}" target="_blank" rel="noopener">ảnh lỗi ↗</a>` : ''}${e.duration_ms != null ? ` · ${(e.duration_ms / 1000).toFixed(1)} s` : ''}
+          ${e.run_type === 'AUTO' && e.log ? `<details><summary>Log</summary><pre class="code" style="white-space:pre-wrap;max-height:200px;overflow:auto">${esc(e.log)}</pre></details>` : ''}</td>
         <td>${esc(e.executed_by_name || '')}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">Chưa có kết quả.</p>'}</div>`;
 
   const reload = () => renderRunDetail(page, id);
   page.querySelector('#run-report').addEventListener('click', () => (state.runId = run.id));
   bind(page, '[data-open]', 'click', (_e, td) => openTestCase(Number(td.dataset.open), reload));
+  bind(page, '[data-script-open]', 'click', (_e, b) => openTestCase(Number(b.dataset.scriptOpen), reload, { tab: 'script' }));
   bind(page, '[data-record]', 'click', (_e, b) => openRecord(run, run.items.find((i) => i.id === Number(b.dataset.record)), reload));
+  const runScript = (i) => api(`/testcases/${i.test_case_id}/script/run`, { method: 'POST', body: { run_id: run.id, item_id: i.id } });
+  bind(page, '[data-script]', 'click', async (_e, b) => {
+    const i = run.items.find((x) => x.id === Number(b.dataset.script));
+    try {
+      const r = await busy(b, () => runScript(i), 'Đang chạy...');
+      toast(`${i.code}: ${r.execution.result}`, r.execution.result === 'PASS' ? 'success' : 'error');
+      r.warnings.forEach((w) => toast(w, 'info'));
+      reload();
+    } catch (err) {
+      toastError(err);
+    }
+  });
+  page.querySelector('#run-scripts')?.addEventListener('click', async (e) => {
+    const b = e.currentTarget;
+    const count = { PASS: 0, FAIL: 0, BLOCKED: 0 };
+    const errors = [];
+    b.disabled = true;
+    // Chạy lần lượt: mỗi script mở một trình duyệt, chạy song song dễ quá thời gian
+    for (const [n, i] of runnable.entries()) {
+      b.textContent = `Đang chạy ${n + 1}/${runnable.length}: ${i.code}`;
+      try {
+        const r = await runScript(i);
+        count[r.execution.result] += 1;
+      } catch (err) {
+        errors.push(`${i.code}: ${err.message}`);
+        if (err.status === 503) break; // worker chưa cài thì các script sau cũng không chạy được
+      }
+    }
+    toast(`Đã chạy script: ${count.PASS} Pass, ${count.FAIL} Fail, ${count.BLOCKED} Blocked`, count.FAIL || count.BLOCKED ? 'error' : 'success');
+    errors.forEach((m) => toast(m, 'error'));
+    reload();
+  });
   bind(page, '[data-assign]', 'change', async (_e, s) => {
     try {
       await api(`/runs/${id}/items/${s.dataset.assign}`, { method: 'PUT', body: { assignee_id: s.value ? Number(s.value) : null } });

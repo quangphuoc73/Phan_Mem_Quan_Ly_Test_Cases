@@ -109,3 +109,24 @@ test('UT-23 Sauce Demo: tiêu chí đăng xuất sinh thao tác menu Logout và 
   assert.match(code, /login-button"\]'\)\)\.toBeVisible\(\)/);
   assert.doesNotMatch(code, /TODO/);
 });
+
+test('UT-34 điều kiện tiên quyết "đã đăng nhập": script đăng nhập trước bước 1 bằng tài khoản test, không viết cứng mật khẩu; prompt yêu cầu điều này', async () => {
+  const { staticCheck } = require('../../src/services/scriptService');
+  const { buildScriptPrompt } = require('../../src/services/ai/promptBuilder');
+  const tc = {
+    code: 'SHOP-9-TC01', title: 'Đăng xuất từ menu bên trái',
+    precondition: 'Người dùng đã đăng nhập vào hệ thống và đang ở trang sản phẩm',
+    steps: ['Nhấn vào biểu tượng menu ở góc trên bên trái', "Nhấn vào tùy chọn 'Logout'"],
+    expected_result: 'Quay về trang đăng nhập',
+  };
+  const code = await genScript(tc, 'https://www.saucedemo.com/');
+  const lines = code.split('\n');
+  const loginAt = lines.findIndex((l) => /login-button"\]'\)\.click\(\)/.test(l));
+  const step1At = lines.findIndex((l) => /Bước 1/.test(l));
+  assert.ok(loginAt > 0 && loginAt < step1At, 'đăng nhập phải nằm trước bước 1');
+  assert.match(code, /require\('\.\.\/\.\.\/test-data\/accounts'\)/);
+  assert.match(code, /fill\(accounts\.standard\.password\)/);
+  assert.doesNotMatch(code, /secret_sauce/);
+  assert.deepEqual(staticCheck(code), []);
+  assert.match(buildScriptPrompt({ testCase: tc, baseUrl: 'https://www.saucedemo.com/' }).system, /Điều kiện tiên quyết phải được thực hiện bằng code/);
+});

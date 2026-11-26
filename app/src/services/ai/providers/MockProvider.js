@@ -216,6 +216,12 @@ function generateScript({ testCase, baseUrl }) {
   if (baseUrl && !/^await page\.goto/.test(stepToCode(testCase.steps[0] || '', baseUrl))) {
     body.push(`  // Mở ứng dụng cần test`, `  await page.goto(${JSON.stringify(baseUrl)});`);
   }
+  // Điều kiện tiên quyết "đã đăng nhập" mà các bước không tự đăng nhập → đăng nhập trước bằng tài khoản test của worker
+  const preLogin = sauce && /đã đăng nhập/i.test(testCase.precondition || '') && !testCase.steps.some((s) => /đăng nhập/i.test(s));
+  if (preLogin) {
+    body.push(`  // Điều kiện tiên quyết: ${testCase.precondition}`,
+      ...SAUCE.login().map((l) => `  ${l}`).map((l) => l.replace('"standard_user"', 'accounts.standard.username').replace('"secret_sauce"', 'accounts.standard.password')));
+  }
   testCase.steps.forEach((step, i) => {
     body.push(`  // Bước ${i + 1}: ${step}`);
     const criterion = step.match(/(?:tiêu chí|điều kiện):\s*(.+)$/i)?.[1];
@@ -238,6 +244,7 @@ function generateScript({ testCase, baseUrl }) {
     `// Script Playwright do AI sinh từ test case ${testCase.code}.`,
     `// Tester cần xem lại trước khi chạy.`,
     `const { test, expect } = require('@playwright/test');`,
+    ...(preLogin ? [`const accounts = require('../../test-data/accounts');`] : []),
     ``,
     `test(${JSON.stringify(name)}, async ({ page }) => {`,
     ...body,

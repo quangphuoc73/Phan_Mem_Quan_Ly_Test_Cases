@@ -18,6 +18,10 @@ module.exports = defineConfig({
   outputDir: 'test-results',
   use: {
     baseURL: process.env.BASE_URL || 'https://www.saucedemo.com/',
+    // Mỗi thao tác chờ tối đa 10 giây: không tìm thấy phần tử thì báo lỗi đúng bước đó,
+    // thay vì chờ hết thời gian của cả test và chỉ báo "Test timeout"
+    actionTimeout: num(process.env.ACTION_TIMEOUT, 10_000),
+    navigationTimeout: num(process.env.NAVIGATION_TIMEOUT, 15_000),
     headless: !process.env.HEADED,
     launchOptions: { slowMo: num(process.env.SLOW_MO, 0) },
     screenshot: 'only-on-failure',

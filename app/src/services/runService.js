@@ -171,14 +171,20 @@ const execSchema = z.object({
 
 // YC5 – QĐ5: ghi trong đợt đang mở, theo phiên bản đã cố định; chỉ người được giao hoặc QA Lead;
 // Fail/Blocked bắt buộc ghi chú. QĐ18: nếu test đang chờ kiểm thử lại thì lần chạy này gắn với lần Fail gốc.
-function record(runId, itemId, input, user, extra = {}) {
-  const d = execSchema.parse(input);
+// Kiểm tra trước khi ghi kết quả (dùng chung cho ghi tay và chạy script YC19, để kiểm tra trước khi tốn thời gian chạy)
+function recordableItem(runId, itemId, user) {
   const run = getRow(runId);
   requireOpen(run);
-  const db = getDb();
-  const item = db.prepare('SELECT * FROM test_run_items WHERE id = ? AND run_id = ?').get(itemId, runId);
+  const item = getDb().prepare('SELECT * FROM test_run_items WHERE id = ? AND run_id = ?').get(itemId, runId);
   if (!item) throw notFound('Test không có trong đợt');
   if (user.role !== 'QA_LEAD' && item.assignee_id !== user.id) throw forbidden('Chỉ người được giao hoặc QA Lead được ghi kết quả (QĐ5)');
+  return { run, item };
+}
+
+function record(runId, itemId, input, user, extra = {}) {
+  const d = execSchema.parse(input);
+  const { run, item } = recordableItem(runId, itemId, user);
+  const db = getDb();
   if (d.result !== 'PASS' && !d.note && extra.run_type !== 'AUTO') throw badRequest('Kết quả Fail/Blocked bắt buộc phải có ghi chú (QĐ5)');
 
   const warnings = [];
@@ -265,7 +271,8 @@ function get(id) {
     .prepare(
       `SELECT i.*, t.code, t.title, t.version current_version, t.status tc_status, t.needs_review, t.steps, t.expected_result, t.precondition,
         s.code story_code, s.archived story_archived, s.check_reason story_check_reason, a.full_name assignee_name,
-        le.id last_execution_id, le.result last_result, le.note last_note, le.executed_at last_executed_at,
+        le.id last_execution_id, le.result last_result, le.note last_note, le.executed_at last_executed_at, le.run_type last_run_type,
+        EXISTS (SELECT 1 FROM automation_scripts sc WHERE sc.test_case_id = i.test_case_id) has_script,
         (SELECT f.build FROM fix_reports f JOIN test_executions fe ON fe.id = f.execution_id
           WHERE fe.test_case_id = i.test_case_id AND f.status = 'WAITING' ORDER BY f.id DESC LIMIT 1) waiting_fix_build
        FROM test_run_items i JOIN test_cases t ON t.id = i.test_case_id JOIN user_stories s ON s.id = t.story_id
@@ -281,7 +288,7 @@ function get(id) {
       if (i.story_archived) warnings.push('Requirement đã lưu trữ');
       if (i.story_check_reason) warnings.push('Requirement đang Cần kiểm tra');
       if (i.waiting_fix_build && i.waiting_fix_build !== run.build) warnings.push(`Chờ kiểm thử lại trên build ${i.waiting_fix_build}, khác build của đợt`);
-      return { ...i, steps: JSON.parse(i.steps), needs_review: Boolean(i.needs_review), warnings };
+      return { ...i, steps: JSON.parse(i.steps), needs_review: Boolean(i.needs_review), has_script: Boolean(i.has_script), warnings };
     });
   return { ...run, items, progress: progressOf(id), locked: hasResults(id) };
 }
@@ -296,4 +303,4 @@ function executions(runId) {
     .all(runId);
 }
 
-module.exports = { create, get, list, addTests, removeItem, assign, update, record, close, executions, eligibility, ineligibleReason };
+module.exports = { create, get, list, addTests, removeItem, assign, update, record, recordableItem, close, executions, eligibility, ineligibleReason };
