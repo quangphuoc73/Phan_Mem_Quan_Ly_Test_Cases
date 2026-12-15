@@ -1,4 +1,4 @@
-// IT-51 → IT-64: YC6 báo cáo, YC13 Test Suite, YC14 Test Run và phân công, YC5 ghi kết quả (QĐ5, QĐ6, QĐ13, QĐ14)
+// IT-51 → IT-64, IT-86: YC6 báo cáo, YC13 Test Suite, YC14 Test Run và phân công, YC5 ghi kết quả (QĐ5, QĐ6, QĐ13, QĐ14)
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { as, createStory, approvedTest, changeRequirement, getDb, UID } = require('../helpers');
@@ -157,7 +157,7 @@ test('IT-59 QĐ14 [A6]: requirement đổi, lưu trữ hoặc Cần kiểm tra k
   const s = createStory();
   const t = approvedTest(s);
   const run = (await newRun(qa, [t.id])).body.run;
-  changeRequirement(s, { title: 'Gửi yêu cầu bồi thường trực tuyến' });
+  changeRequirement(s, { acceptance_criteria: s.acceptance_criteria.replace(s.acs[0], `${s.acs[0]} (sửa)`) });
   getDb().prepare("UPDATE user_stories SET check_reason = 'TYPE_EXCLUDED' WHERE id = ?").run(s.id);
   const item = itemOf((await qa.get(`/api/runs/${run.id}`)).body, t.id);
   assert.ok(item.warnings.some((w) => /Cần xem lại/.test(w)));
@@ -220,4 +220,23 @@ test('IT-64 YC14: tiến độ đợt tính theo số test đã có kết quả 
   assert.equal(run.progress.executed, 3);
   assert.equal(run.progress.percent, 75);
   assert.equal(run.locked, true);
+});
+
+test('IT-86 QĐ14: danh sách người được giao – thành viên QA Lead/Tester của dự án; dự án chưa ghép được thành viên từ Jira thì lấy mọi QA Lead/Tester đang hoạt động', async () => {
+  const db = getDb();
+  // Tester đang hoạt động nhưng không là thành viên dự án mẫu
+  const extra = db.prepare("INSERT INTO users (username, password_hash, full_name, role) VALUES ('tester2', 'x', 'Tester Ngoài Dự Án', 'TESTER')").run().lastInsertRowid;
+  const qa = await as('qalead');
+  const ids = async (pid) => (await qa.get(`/api/projects/${pid}/assignees`).expect(200)).body.map((u) => u.id).sort();
+
+  // Dự án có thành viên: chỉ QA Lead/Tester là thành viên (không có PO/BA, Developer, người ngoài dự án)
+  assert.deepEqual(await ids(1), [UID.qalead, UID.tester].sort());
+
+  // Dự án chưa có thành viên (VD tài khoản Jira chưa khớp): mọi QA Lead/Tester đang hoạt động
+  const empty = db.prepare("INSERT INTO projects (code, name, created_by) VALUES ('NOMEM', 'Chưa có thành viên', 1)").run().lastInsertRowid;
+  assert.deepEqual(await ids(empty), [UID.qalead, UID.tester, Number(extra)].sort());
+
+  // Tài khoản bị khóa không xuất hiện
+  db.prepare('UPDATE users SET active = 0 WHERE id = ?').run(extra);
+  assert.deepEqual(await ids(empty), [UID.qalead, UID.tester].sort());
 });

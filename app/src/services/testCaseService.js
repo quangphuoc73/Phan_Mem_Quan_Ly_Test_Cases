@@ -9,7 +9,7 @@ const { z } = require('zod');
 const { getDb } = require('../db');
 const params = require('./parameterService');
 const ac = require('../utils/ac');
-const { testCaseSchema } = require('./ai/schemas');
+const { testCaseSchema, cleanStep } = require('./ai/schemas');
 const { badRequest, notFound, conflict } = require('../utils/errors');
 
 const EDITABLE = ['DRAFT', 'RETURNED', 'APPROVED'];
@@ -39,7 +39,8 @@ const NEEDS_RETEST = `EXISTS (SELECT 1 FROM fix_reports f JOIN test_executions f
 function toDto(row) {
   if (!row) return row;
   const acs = getDb().prepare('SELECT ac_text FROM test_case_acs WHERE test_case_id = ? ORDER BY rowid').all(row.id).map((r) => r.ac_text);
-  return { ...row, steps: JSON.parse(row.steps), acs, needs_review: Boolean(row.needs_review), needs_retest: Boolean(row.needs_retest) };
+  // Dữ liệu lưu trước khi có cleanStep có thể còn "1. " ở đầu bước
+  return { ...row, steps: JSON.parse(row.steps).map(cleanStep), acs, needs_review: Boolean(row.needs_review), needs_retest: Boolean(row.needs_retest) };
 }
 
 // YC7 – BM6, QĐ7: lọc kết hợp AND, sắp theo requirement mới nhất rồi theo mã test
@@ -85,7 +86,7 @@ function get(id) {
        WHERE t.id = ?`
     )
     .get(id);
-  if (!tc) throw notFound('Không tìm thấy test case');
+  if (!tc) throw notFound('Không tìm thấy ca kiểm thử');
   return toDto(tc);
 }
 
@@ -96,7 +97,7 @@ function checkAcs(story, acs) {
   const valid = ac.parse(story.acceptance_criteria);
   const list = [...new Set((acs || []).map(ac.normalize).filter(Boolean))];
   const bad = list.filter((a) => !valid.includes(a));
-  if (bad.length) throw badRequest(`AC không thuộc phiên bản hiện tại của requirement: ${bad[0]}`);
+  if (bad.length) throw badRequest(`Tiêu chí không thuộc phiên bản hiện tại của yêu cầu: ${bad[0]}`);
   return list;
 }
 
@@ -147,7 +148,7 @@ const saveAiResult = (story, items, aiLogId, userId) =>
   getDb().transaction(() => {
     const max = params.get('MAX_TC_PER_STORY');
     const remaining = max - countByStory(story.id);
-    if (remaining <= 0) throw conflict(`Requirement đã đủ ${max} test case (QĐ2), không thể sinh thêm`);
+    if (remaining <= 0) throw conflict(`Yêu cầu đã đủ ${max} ca kiểm thử (QĐ2), không thể sinh thêm`);
     const ids = items.slice(0, remaining).map((tc) => {
       const acs = [...new Set(tc.ac_refs.map((n) => story.acs[n - 1]).filter(Boolean))];
       return insertTestCase(story, { ...tc, acs }, { source: 'AI', aiLogId, userId, note: 'Bản gốc do AI sinh' });
@@ -163,9 +164,9 @@ const manualSchema = testCaseSchema.extend({
 // YC3: test thủ công không bị chặn bởi MIN_AC_PER_STORY (QĐ1), chỉ bị chặn bởi giới hạn QĐ2
 function create(input, story, userId, extra = {}) {
   const d = manualSchema.parse(input);
-  if (story.archived) throw conflict('Requirement đã lưu trữ, không thêm test được (QĐ8)');
+  if (story.archived) throw conflict('Yêu cầu đã lưu trữ, không thêm ca kiểm thử được (QĐ8)');
   const max = params.get('MAX_TC_PER_STORY');
-  if (countByStory(story.id) >= max) throw conflict(`Requirement đã đủ ${max} test case (QĐ2)`);
+  if (countByStory(story.id) >= max) throw conflict(`Yêu cầu đã đủ ${max} ca kiểm thử (QĐ2)`);
   const acs = checkAcs(story, d.acs);
   const id = getDb().transaction(() =>
     insertTestCase(story, { ...d, acs }, { source: extra.source || 'MANUAL', proposalId: extra.proposalId, userId, note: extra.note || 'Tạo thủ công' })
@@ -176,7 +177,7 @@ function create(input, story, userId, extra = {}) {
 // YC3 – QĐ3: mỗi lần sửa tạo một phiên bản mới; sửa test Đã duyệt thì quay về Nháp [R4]
 function update(id, input, userId, extra = {}) {
   const tc = get(id);
-  if (!EDITABLE.includes(tc.status)) throw conflict('Test case đang chờ duyệt, không thể sửa (QĐ3)');
+  if (!EDITABLE.includes(tc.status)) throw conflict('Ca kiểm thử đang chờ duyệt, không thể sửa (QĐ3)');
   const d = testCaseSchema.parse({ ...tc, ...input });
   const story = getDb().prepare('SELECT * FROM user_stories WHERE id = ?').get(tc.story_id);
   const acs = input.acs !== undefined ? checkAcs(story, input.acs) : null;
@@ -197,9 +198,9 @@ function update(id, input, userId, extra = {}) {
 // QĐ3 [A2]: chỉ xóa test Nháp hoặc Bị trả lại chưa có lần chạy nào
 function remove(id) {
   const tc = get(id);
-  if (!['DRAFT', 'RETURNED'].includes(tc.status)) throw conflict('Chỉ xóa được test case ở trạng thái Nháp hoặc Bị trả lại (QĐ3)');
+  if (!['DRAFT', 'RETURNED'].includes(tc.status)) throw conflict('Chỉ xóa được ca kiểm thử ở trạng thái Nháp hoặc Bị trả lại (QĐ3)');
   const ran = getDb().prepare('SELECT 1 FROM test_executions WHERE test_case_id = ? LIMIT 1').get(id);
-  if (ran) throw conflict('Test case đã có lần chạy, chỉ được bỏ khỏi suite hoặc khỏi đợt chưa ghi kết quả (QĐ3)');
+  if (ran) throw conflict('Ca kiểm thử đã có lần chạy, chỉ được bỏ khỏi bộ kiểm thử hoặc khỏi đợt chưa ghi kết quả (QĐ3)');
   getDb().transaction(() => {
     getDb().prepare('DELETE FROM test_run_items WHERE test_case_id = ?').run(id);
     getDb().prepare('DELETE FROM test_cases WHERE id = ?').run(id);
@@ -209,15 +210,15 @@ function remove(id) {
 
 // QĐ3: chỉ Nháp hoặc Bị trả lại mới được gửi duyệt; phải liên kết ít nhất 1 AC
 function submit(ids) {
-  if (!Array.isArray(ids) || !ids.length) throw badRequest('Chưa chọn test case nào');
+  if (!Array.isArray(ids) || !ids.length) throw badRequest('Chưa chọn ca kiểm thử nào');
   return getDb().transaction(() =>
     ids.map((id) => {
       const tc = get(id);
       if (!['DRAFT', 'RETURNED'].includes(tc.status)) throw conflict(`${tc.code} không ở trạng thái có thể gửi duyệt (QĐ3)`);
-      if (!tc.acs.length) throw conflict(`${tc.code} chưa liên kết AC nào, chưa gửi duyệt được (QĐ3)`);
+      if (!tc.acs.length) throw conflict(`${tc.code} chưa liên kết tiêu chí nào, chưa gửi duyệt được (QĐ3)`);
       const story = getDb().prepare('SELECT * FROM user_stories WHERE id = ?').get(tc.story_id);
       const stale = staleAcs(story, tc.acs);
-      if (stale.length) throw conflict(`${tc.code} đang liên kết AC đã đổi hoặc bị bỏ, gán lại AC trước khi gửi duyệt (QĐ3): ${stale[0]}`);
+      if (stale.length) throw conflict(`${tc.code} đang liên kết tiêu chí đã đổi hoặc bị bỏ, gán lại tiêu chí trước khi gửi duyệt (QĐ3): ${stale[0]}`);
       getDb().prepare("UPDATE test_cases SET status = 'PENDING_REVIEW', updated_at = datetime('now','localtime') WHERE id = ?").run(id);
       return tc.code;
     })
@@ -229,9 +230,9 @@ function submit(ids) {
 // Requirement đổi sau khi nội dung đang chờ duyệt được viết thì duyệt không gỡ cờ: phải Đã xem lại hoặc sửa tiếp (QĐ3)
 function review(id, { decision, note }, reviewerId) {
   if (!['APPROVED', 'RETURNED'].includes(decision)) throw badRequest('Quyết định không hợp lệ');
-  if (decision === 'RETURNED' && !String(note || '').trim()) throw badRequest('Trả lại test case bắt buộc phải có ghi chú (QĐ4)');
+  if (decision === 'RETURNED' && !String(note || '').trim()) throw badRequest('Trả lại ca kiểm thử bắt buộc phải có ghi chú (QĐ4)');
   const tc = get(id);
-  if (tc.status !== 'PENDING_REVIEW') throw conflict('Test case không ở trạng thái chờ duyệt (QĐ4)');
+  if (tc.status !== 'PENDING_REVIEW') throw conflict('Ca kiểm thử không ở trạng thái chờ duyệt (QĐ4)');
   getDb().transaction(() => {
     const story = getDb().prepare('SELECT * FROM user_stories WHERE id = ?').get(tc.story_id);
     if (decision === 'APPROVED' && tc.needs_review && changedSinceLastEdit(tc, story)) {
@@ -252,14 +253,14 @@ function review(id, { decision, note }, reviewerId) {
 // YC3 – QĐ3 [2.2] [D1] [R5]: Đã xem lại (test vẫn đúng). Bắt buộc lý do; được chọn nhiều test, một lý do chung;
 // một test thì được gán lại AC. AC liên kết đã đổi thì phải xác nhận từng test và gán lại AC, để lần đổi sau test vẫn được gắn cờ. Lưu người xác nhận, phiên bản requirement, lý do, thời điểm; gỡ cờ; nâng mốc phiên bản.
 const recheckSchema = z.object({
-  ids: z.array(z.coerce.number().int().positive()).min(1, 'Chưa chọn test case nào'),
+  ids: z.array(z.coerce.number().int().positive()).min(1, 'Chưa chọn ca kiểm thử nào'),
   reason: z.string().trim().min(3, 'Đã xem lại bắt buộc ghi lý do (QĐ3)').max(1000),
   acs: z.array(z.string()).optional(),
 });
 
 function recheck(input, userId) {
   const d = recheckSchema.parse(input);
-  if (d.acs && d.ids.length > 1) throw badRequest('Chỉ gán lại AC khi xác nhận từng test');
+  if (d.acs && d.ids.length > 1) throw badRequest('Chỉ gán lại tiêu chí khi xác nhận từng ca kiểm thử');
   const batch = d.ids.length > 1 ? crypto.randomUUID() : null;
   const db = getDb();
   return db.transaction(() =>
@@ -268,10 +269,10 @@ function recheck(input, userId) {
       if (!tc.needs_review) throw conflict(`${tc.code} không có cờ Cần xem lại`);
       const story = db.prepare('SELECT * FROM user_stories WHERE id = ?').get(tc.story_id);
       const stale = staleAcs(story, tc.acs);
-      if (!d.acs && stale.length) throw badRequest(`${tc.code} liên kết AC đã đổi hoặc bị bỏ, phải xác nhận từng test và gán lại AC (QĐ3): ${stale[0]}`);
+      if (!d.acs && stale.length) throw badRequest(`${tc.code} liên kết tiêu chí đã đổi hoặc bị bỏ, phải xác nhận từng ca kiểm thử và gán lại tiêu chí (QĐ3): ${stale[0]}`);
       const acs = d.acs ? checkAcs(story, d.acs) : tc.acs;
       const draftWithoutAc = !tc.acs.length && ['DRAFT', 'RETURNED'].includes(tc.status);
-      if (!acs.length && !draftWithoutAc) throw badRequest(`${tc.code} phải liên kết ít nhất 1 AC của phiên bản hiện tại (QĐ3)`);
+      if (!acs.length && !draftWithoutAc) throw badRequest(`${tc.code} phải liên kết ít nhất 1 tiêu chí của phiên bản hiện tại (QĐ3)`);
       setAcs(id, acs);
       db.prepare('UPDATE test_cases SET needs_review = 0, review_reason = NULL, req_version = ? WHERE id = ?').run(story.current_version, id);
       db.prepare('INSERT INTO recheck_logs (test_case_id, user_id, req_version, reason, batch_id) VALUES (?, ?, ?, ?, ?)')
@@ -316,4 +317,58 @@ function history(id) {
   };
 }
 
-module.exports = { list, get, saveAiResult, create, update, remove, submit, review, recheck, history, countByStory };
+// Cờ cấp requirement (tiêu đề/mô tả đổi): QA Lead xét MỘT lần cho cả requirement thay vì gỡ cờ từng test.
+//  NO_IMPACT: không test nào bị ảnh hưởng (bắt buộc ghi lý do).
+//  FLAG: gắn cờ Cần xem lại cho các test đã chọn; các test còn lại coi như không ảnh hưởng.
+// Test không bị ảnh hưởng được nâng mốc phiên bản lên hiện tại (như Đã xem lại), trừ test liên kết AC đã đổi/bị bỏ.
+const contentSchema = z.object({
+  decision: z.enum(['NO_IMPACT', 'FLAG'], { error: 'Quyết định phải là NO_IMPACT hoặc FLAG' }),
+  note: z.string().trim().max(1000).optional().default(''),
+  test_ids: z.array(z.coerce.number().int().positive()).optional().default([]),
+});
+
+function reviewContent(storyId, input, userId) {
+  const d = contentSchema.parse(input || {});
+  const db = getDb();
+  const story = db.prepare('SELECT * FROM user_stories WHERE id = ?').get(storyId);
+  if (!story) throw notFound('Không tìm thấy yêu cầu');
+  if (!story.content_review) throw conflict(`${story.code} không có thay đổi tiêu đề/mô tả nào cần xét`);
+  if (d.decision === 'NO_IMPACT' && d.note.length < 3) throw badRequest('Chọn Không ảnh hưởng ca kiểm thử bắt buộc ghi lý do (QĐ3)');
+  if (d.decision === 'FLAG' && !d.test_ids.length) throw badRequest('Chưa chọn ca kiểm thử nào để gắn cờ');
+  const tests = db.prepare('SELECT * FROM test_cases WHERE story_id = ?').all(storyId);
+  const ids = new Set(tests.map((t) => t.id));
+  const wrong = d.test_ids.find((x) => !ids.has(x));
+  if (wrong) throw badRequest(`Test #${wrong} không thuộc ${story.code}`);
+  const pick = d.decision === 'FLAG' ? new Set(d.test_ids) : new Set();
+  const note = d.note || null;
+  const reason = `Tiêu đề/mô tả đổi (v${story.content_from} → v${story.current_version}): không ảnh hưởng ca kiểm thử${note ? ` – ${note}` : ''}`;
+  const batch = crypto.randomUUID();
+  return db.transaction(() => {
+    const flagged = [];
+    const cleared = [];
+    for (const t of tests) {
+      if (pick.has(t.id)) {
+        db.prepare(`UPDATE test_cases SET review_reason = CASE WHEN needs_review = 1 THEN review_reason ELSE 'CONTENT_CHANGED' END, needs_review = 1
+          WHERE id = ?`).run(t.id);
+        flagged.push(t.code);
+        continue;
+      }
+      const acs = db.prepare('SELECT ac_text FROM test_case_acs WHERE test_case_id = ?').all(t.id).map((r) => r.ac_text);
+      if (staleAcs(story, acs).length) continue; // còn AC đã đổi/bị bỏ: phải xem lại riêng theo AC
+      if (t.needs_review && t.review_reason !== 'CONTENT_CHANGED') continue;
+      db.prepare('UPDATE test_cases SET needs_review = 0, review_reason = NULL, req_version = ? WHERE id = ?').run(story.current_version, t.id);
+      if (t.needs_review) {
+        // Cờ cũ do tiêu đề/mô tả đổi (trước khi có cờ cấp requirement): gỡ và ghi nhật ký Đã xem lại
+        db.prepare('INSERT INTO recheck_logs (test_case_id, user_id, req_version, reason, batch_id) VALUES (?, ?, ?, ?, ?)')
+          .run(t.id, userId, story.current_version, reason, batch);
+        cleared.push(t.code);
+      }
+    }
+    db.prepare('UPDATE user_stories SET content_review = 0, content_from = NULL WHERE id = ?').run(storyId);
+    db.prepare('INSERT INTO content_reviews (story_id, from_version, to_version, decision, test_ids, note, user_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(storyId, story.content_from || story.current_version - 1, story.current_version, d.decision, JSON.stringify([...pick]), note, userId);
+    return { decision: d.decision, flagged, cleared };
+  })();
+}
+
+module.exports = { list, get, saveAiResult, create, update, remove, submit, review, recheck, reviewContent, history, countByStory };

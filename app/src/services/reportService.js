@@ -15,7 +15,7 @@ function summary({ project_id: projectId = null, run_id: runId = null } = {}) {
   let run = null;
   if (runId) {
     run = db.prepare('SELECT * FROM test_runs WHERE id = ?').get(runId);
-    if (!run) throw notFound('Không tìm thấy Test Run');
+    if (!run) throw notFound('Không tìm thấy đợt kiểm thử');
     projectId = run.project_id;
   }
   const pf = projectId ? 'AND s.project_id = @p' : '';

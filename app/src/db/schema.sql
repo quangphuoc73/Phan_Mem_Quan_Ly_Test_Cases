@@ -86,6 +86,8 @@ CREATE TABLE IF NOT EXISTS user_stories (
   check_reason        TEXT    CHECK (check_reason IN ('NOT_FOUND','TYPE_EXCLUDED')), -- khác NULL = Cần kiểm tra
   check_kept_by       INTEGER REFERENCES users(id),  -- [D2] đã chọn Giữ lại, cờ vẫn còn
   check_kept_at       TEXT,
+  content_review      INTEGER NOT NULL DEFAULT 0,  -- cờ cấp requirement: tiêu đề/mô tả đổi, chưa xét ảnh hưởng tới test
+  content_from        INTEGER,                     -- phiên bản trước lần đổi tiêu đề/mô tả đầu tiên chưa xét
   synced_at           TEXT,
   created_by          INTEGER REFERENCES users(id),
   created_at          TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
@@ -149,6 +151,7 @@ CREATE TABLE IF NOT EXISTS impact_analyses (
   to_version   INTEGER NOT NULL,
   user_id      INTEGER NOT NULL REFERENCES users(id),
   ai_log_id    INTEGER REFERENCES ai_logs(id),
+  test_case_id INTEGER REFERENCES test_cases(id) ON DELETE CASCADE, -- NULL: phân tích cả requirement; có giá trị: phân tích riêng một test gắn cờ
   created_at   TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
   CHECK (from_version < to_version)
 );
@@ -205,6 +208,19 @@ CREATE TABLE IF NOT EXISTS recheck_logs (
   req_version  INTEGER NOT NULL,
   reason       TEXT    NOT NULL,
   batch_id     TEXT,
+  created_at   TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+-- Cờ cấp requirement: QA Lead xét lần đổi tiêu đề/mô tả – không ảnh hưởng test, hoặc gắn cờ một số test
+CREATE TABLE IF NOT EXISTS content_reviews (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  story_id     INTEGER NOT NULL REFERENCES user_stories(id) ON DELETE CASCADE,
+  from_version INTEGER NOT NULL,
+  to_version   INTEGER NOT NULL,
+  decision     TEXT    NOT NULL CHECK (decision IN ('NO_IMPACT','FLAG')),
+  test_ids     TEXT    NOT NULL DEFAULT '[]',     -- JSON: test được gắn cờ (FLAG)
+  note         TEXT,
+  user_id      INTEGER NOT NULL REFERENCES users(id),
   created_at   TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
 );
 
@@ -339,6 +355,7 @@ CREATE TABLE IF NOT EXISTS ai_proposals (
   decided_at          TEXT,
   note                TEXT,
   result_test_case_id INTEGER REFERENCES test_cases(id) ON DELETE SET NULL,
+  redo_of             INTEGER,                     -- đề xuất lại của đề xuất gốc này (cùng nhóm, chọn một)
   created_at          TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
 );
 
@@ -348,6 +365,7 @@ CREATE TABLE IF NOT EXISTS automation_scripts (
   test_case_id INTEGER NOT NULL UNIQUE REFERENCES test_cases(id) ON DELETE CASCADE,
   framework    TEXT    NOT NULL DEFAULT 'playwright',
   code         TEXT    NOT NULL,
+  tc_version   INTEGER,                     -- phiên bản test case ĐÃ DUYỆT mà script được sinh từ đó
   ai_log_id    INTEGER REFERENCES ai_logs(id),
   created_by   INTEGER REFERENCES users(id),
   created_at   TEXT    NOT NULL DEFAULT (datetime('now','localtime')),

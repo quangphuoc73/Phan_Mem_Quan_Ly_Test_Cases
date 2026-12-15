@@ -104,7 +104,7 @@ test('IT-21 QĐ8 [A1]: AC đổi trên Jira → phiên bản mới; chỉ test l
   assert.deepEqual(versions[0].changes.ac_removed, [oldAc]);
 });
 
-test('IT-22 QĐ8 [D1]: đổi ưu tiên không tạo phiên bản, không gắn cờ; đổi mô tả thì mọi test của requirement bị gắn cờ', async () => {
+test('IT-22 QĐ8 [D1]: đổi ưu tiên không tạo phiên bản, không gắn cờ; đổi mô tả thì gắn MỘT cờ cấp requirement, không gắn cờ từng test', async () => {
   const tester = await as('tester');
   const hrm2 = story('HRM-2');
   assert.equal((await tester.post(`/api/stories/${hrm2.id}/generate`)).status, 200);
@@ -116,8 +116,9 @@ test('IT-22 QĐ8 [D1]: đổi ưu tiên không tạo phiên bản, không gắn 
   jira.mockEditIssue('HRM-2', { description: 'Là nhân viên, tôi muốn Check-in bằng điện thoại khi đến công ty, để hệ thống ghi giờ làm.' });
   const r = await sync('HRM');
   assert.equal(story('HRM-2').current_version, 2);
-  assert.equal(r.stories.flaggedTests, testsOf('HRM-2').length);
-  assert.ok(testsOf('HRM-2').every((t) => t.needs_review === 1 && t.review_reason === 'CONTENT_CHANGED'));
+  assert.equal(r.stories.flaggedTests, 0);
+  assert.ok(testsOf('HRM-2').every((t) => t.needs_review === 0));
+  assert.deepEqual([story('HRM-2').content_review, story('HRM-2').content_from], [1, 1]);
 });
 
 test('IT-23 QĐ8 [1.2]: chỉ ghi khi Jira có bản mới hơn – bản cũ đến sau (đồng bộ chồng nhau) không ghi đè', async () => {
@@ -129,6 +130,23 @@ test('IT-23 QĐ8 [1.2]: chỉ ghi khi Jira có bản mới hơn – bản cũ đ
   assert.ok(r.stories.skippedOlder >= 1);
   assert.equal(story('HRM-3').title, keep.summary);
   Object.assign(issue.fields, keep);
+});
+
+test('IT-23b QĐ1 [1.2]: cùng bản Jira (updated không đổi) nhưng app đọc ra tiêu chí khác bản đã lưu thì vẫn cập nhật', async () => {
+  const s = story('HRM-3');
+  // Giả lập bản đã lưu khi app chưa nhận ra nhãn tiêu chí: tiêu chí rỗng, mô tả chứa cả phần tiêu chí
+  getDb().prepare('UPDATE user_stories SET acceptance_criteria = ?, description = ? WHERE id = ?')
+    .run('', `${s.description}\nTiêu chuẩn chấp nhận\n${s.acceptance_criteria}`, s.id);
+  const r = await sync('HRM');
+  const after = story('HRM-3');
+  assert.equal(after.acceptance_criteria, s.acceptance_criteria);
+  assert.equal(after.description, s.description);
+  assert.equal(after.current_version, s.current_version + 1);
+  // Đồng bộ lại lần nữa: không còn khác gì thì bỏ qua như cũ
+  const again = await sync('HRM');
+  assert.ok(again.stories.skippedOlder >= 1);
+  assert.equal(story('HRM-3').current_version, after.current_version);
+  assert.ok(r.stories.versioned >= 1);
 });
 
 test('IT-24 QĐ1 [1.1]: Jira đổi mã issue thì giữ nguyên requirement (nhận diện bằng issue ID), chỉ cập nhật mã hiển thị', async () => {

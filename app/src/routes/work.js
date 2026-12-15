@@ -34,6 +34,13 @@ router.post('/stories/:id/check-decision', requirePermission('jira:import'), (re
 });
 
 // ---------- YC2: Sinh test case bằng AI ----------
+// Cờ cấp requirement: tiêu đề/mô tả đổi – Không ảnh hưởng test, hoặc gắn cờ các test đã chọn
+router.post('/stories/:id/content-review', requirePermission('testcase:write'), (req, res) => {
+  const r = testCases.reviewContent(id(req), req.body, req.user.id);
+  audit.log(req, 'CONTENT_REVIEW', 'user_story', id(req), { ...r, note: req.body?.note });
+  res.json(r);
+});
+
 router.post('/stories/:id/generate', requirePermission('ai:use'), aiQuota, async (req, res) => {
   const story = stories.get(id(req));
   stories.assertReady(story);
@@ -45,8 +52,15 @@ router.post('/stories/:id/generate', requirePermission('ai:use'), aiQuota, async
 
 // ---------- YC15: AI phân tích ảnh hưởng ----------
 router.post('/stories/:id/analyze', requirePermission('ai:use'), aiQuota, async (req, res) => {
-  const r = await impact.analyze(id(req), req.user.id);
-  audit.log(req, 'AI_ANALYZE_IMPACT', 'user_story', id(req), { analysisId: r.analysis.id, proposals: r.analysis.proposals.length });
+  const r = await impact.analyze(id(req), req.user.id, { replace: req.body?.replace === true });
+  audit.log(req, 'AI_ANALYZE_IMPACT', 'user_story', id(req), { analysisId: r.analysis.id, proposals: r.analysis.proposals.length, replace: req.body?.replace === true });
+  res.json(r);
+});
+
+// AI phân tích riêng một test gắn cờ ⚑: chỉ đề xuất cho test đó
+router.post('/testcases/:id/analyze', requirePermission('ai:use'), aiQuota, async (req, res) => {
+  const r = await impact.analyzeTest(id(req), req.user.id);
+  audit.log(req, 'AI_ANALYZE_TEST', 'test_case', id(req), { analysisId: r.analysis.id, proposals: r.analysis.proposals.length });
   res.json(r);
 });
 
@@ -168,6 +182,17 @@ router.post('/runs/:id/items/:itemId/executions', requirePermission('run:write')
 router.get('/proposals', requirePermission('ai:use'), (req, res) => res.json(impact.list(req.query)));
 router.get('/proposals/:id', requirePermission('ai:use'), (req, res) => res.json(impact.getProposal(id(req))));
 router.get('/analyses/:id', requirePermission('ai:use'), (req, res) => res.json(impact.getAnalysis(id(req))));
+// Đề xuất lại một đề xuất chưa ưng ý (QA Lead): AI xem lại riêng mục đó, bản cũ giữ để so sánh
+router.post('/proposals/:id/redo', requirePermission('proposal:review'), aiQuota, async (req, res) => {
+  const r = await impact.redo(id(req), req.user.id);
+  audit.log(req, 'AI_REDO_PROPOSAL', 'ai_proposal', id(req), { proposals: r.proposals.map((p) => p.id) });
+  res.json(r);
+});
+router.post('/proposals/decisions', requirePermission('proposal:review'), async (req, res) => {
+  const r = await impact.decideMany(req.body?.ids, req.body || {}, req.user.id);
+  for (const p of r.done) audit.log(req, `PROPOSAL_${p.status}`, 'ai_proposal', p.id, { type: p.type, note: req.body.note, bulk: true });
+  res.json(r);
+});
 router.post('/proposals/:id/decision', requirePermission('proposal:review'), async (req, res) => {
   const p = await impact.decide(id(req), req.body || {}, req.user.id);
   audit.log(req, `PROPOSAL_${p.status}`, 'ai_proposal', p.id, { type: p.type, note: req.body.note });
@@ -217,22 +242,22 @@ router.get('/export/testcases.xlsx', async (req, res) => {
   const list = testCases.list(req.query);
   const wb = new ExcelJS.Workbook();
   wb.creator = 'AI TestCase Manager';
-  const ws = wb.addWorksheet('Test cases');
+  const ws = wb.addWorksheet('Ca kiểm thử');
   ws.columns = [
-    { header: 'Mã TC', key: 'code', width: 20 },
-    { header: 'Requirement (Jira)', key: 'story_code', width: 16 },
+    { header: 'Mã ca kiểm thử', key: 'code', width: 20 },
+    { header: 'Yêu cầu (Jira)', key: 'story_code', width: 16 },
     { header: 'Tiêu đề', key: 'title', width: 45 },
     { header: 'Điều kiện tiên quyết', key: 'precondition', width: 30 },
     { header: 'Các bước', key: 'steps', width: 60 },
     { header: 'Kết quả mong đợi', key: 'expected_result', width: 45 },
-    { header: 'AC liên kết', key: 'acs', width: 45 },
+    { header: 'Tiêu chí liên kết', key: 'acs', width: 45 },
     { header: 'Ưu tiên', key: 'priority', width: 10 },
     { header: 'Loại', key: 'type', width: 10 },
     { header: 'Trạng thái', key: 'status', width: 16 },
     { header: 'Nguồn', key: 'source', width: 9 },
     { header: 'Phiên bản', key: 'version', width: 10 },
-    { header: 'Test Suite', key: 'suites', width: 25 },
-    { header: 'Test Run', key: 'runs', width: 30 },
+    { header: 'Bộ kiểm thử', key: 'suites', width: 25 },
+    { header: 'Đợt kiểm thử', key: 'runs', width: 30 },
     { header: 'KQ gần nhất', key: 'last_result', width: 12 },
     { header: 'Cần xem lại', key: 'flag', width: 12 },
   ];
@@ -263,8 +288,7 @@ router.get('/export/testcases.xlsx', async (req, res) => {
 if (config.features.script) {
   const scripts = require('../services/scriptService');
   router.get('/testcases/:id/script', (req, res) => {
-    const s = scripts.getByTestCase(id(req));
-    res.json(s ? { ...s, warnings: scripts.staticCheck(s.code) } : null);
+    res.json(scripts.info(id(req)));
   });
   router.post('/testcases/:id/script/generate', requirePermission('ai:use'), aiQuota, async (req, res) => {
     const s = await scripts.generate(id(req), req.user.id);
@@ -289,7 +313,7 @@ if (config.features.script) {
   });
   router.get('/testcases/:id/script/download', (req, res) => {
     const s = scripts.getByTestCase(id(req));
-    if (!s) throw notFound('Test case chưa có script');
+    if (!s) throw notFound('Ca kiểm thử chưa có kịch bản');
     const tc = testCases.get(id(req));
     res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="${tc.code}.spec.js"`);

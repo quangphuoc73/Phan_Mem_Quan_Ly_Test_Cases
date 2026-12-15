@@ -104,7 +104,7 @@ async function generateTestCases(story, userId) {
     task: 'GENERATE_TESTCASE',
     storyId: story.id,
     userId,
-    input: { story: { code: story.code, title: story.title, description: story.description, acceptance_criteria: story.acceptance_criteria, acs: story.acs }, maxTestCases },
+    input: { story: { code: story.code, title: story.title, base_url: story.base_url || null, description: story.description, acceptance_criteria: story.acceptance_criteria, acs: story.acs }, maxTestCases },
     injectionText: `${story.title}\n${story.description}\n${story.acceptance_criteria}`,
     buildPrompt: (m) => prompts.buildTestCasePrompt(m),
     jsonSchema: S.generateJsonSchema,
@@ -112,7 +112,7 @@ async function generateTestCases(story, userId) {
     refine: (d) => ({ test_cases: d.test_cases.slice(0, maxTestCases) }), // model sinh quá số lượng thì cắt bớt
   });
   if (!r.ok) {
-    throw new AppError(502, 'AI chưa sinh được test case hợp lệ, vui lòng thử lại hoặc viết thủ công.', { aiLogId: r.aiLogId, reason: r.error });
+    throw new AppError(502, 'AI chưa sinh được ca kiểm thử hợp lệ, vui lòng thử lại hoặc viết thủ công.', { aiLogId: r.aiLogId, reason: r.error });
   }
   return { testCases: r.data.test_cases, aiLogId: r.aiLogId, piiFound: r.piiFound, injection: r.injection, durationMs: r.durationMs };
 }
@@ -123,7 +123,7 @@ async function analyzeImpact(input, userId) {
     task: 'ANALYZE_IMPACT',
     storyId: input.story.id,
     userId,
-    input: { before: input.before, after: input.after, tests: input.tests },
+    input: { before: input.before, after: input.after, tests: input.tests, focus: input.focus || null, skip: input.skip || null },
     injectionText: JSON.stringify([input.before, input.after]),
     buildPrompt: (m) => prompts.buildImpactPrompt(m),
     jsonSchema: S.impactJsonSchema,
@@ -165,7 +165,7 @@ async function generateScript(testCase, baseUrl, userId) {
     jsonSchema: S.scriptJsonSchema,
     zodSchema: S.scriptResultSchema,
   });
-  if (!r.ok) throw new AppError(502, 'AI chưa sinh được script hợp lệ, vui lòng thử lại.', { aiLogId: r.aiLogId });
+  if (!r.ok) throw new AppError(502, 'AI chưa sinh được kịch bản hợp lệ, vui lòng thử lại.', { aiLogId: r.aiLogId });
   return { code: r.data.code, aiLogId: r.aiLogId };
 }
 

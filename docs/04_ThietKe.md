@@ -136,7 +136,7 @@ Sơ đồ được vẽ bằng **draw.io** theo ký hiệu chân chim (crow's fo
 Để sơ đồ dễ đọc, các khóa ngoại chỉ ghi nhận **người thao tác** (người tạo, sửa, duyệt, chạy, quyết định…, đều tham chiếu `users`) không vẽ đường nối; danh sách nằm ở chú thích dưới sơ đồ. Cột `ai_logs.test_case_id`, `test_cases.proposal_id`, `regression_sets.run_id` là tham chiếu logic, không khai báo khóa ngoại để tránh vòng tham chiếu và để nhật ký được giữ lại khi test bị xóa.
 
 <!-- SCHEMA:BEGIN (sinh tự động bởi docs/erd/generate_erd.py, đừng sửa tay) -->
-### Lược đồ quan hệ (27 bảng, 63 khóa ngoại)
+### Lược đồ quan hệ (28 bảng, 66 khóa ngoại)
 
 Sinh tự động từ `app/src/db/schema.sql`. Khóa chính in đậm, khóa ngoại in nghiêng; cột vừa là khóa chính vừa là khóa ngoại in đậm nghiêng. Bảng đánh dấu (mở rộng) thuộc phần ngoài MVP.
 
@@ -148,10 +148,11 @@ Sinh tự động từ `app/src/db/schema.sql`. Khóa chính in đậm, khóa ng
 - `parameters` (**key**, value, data_type, description, *updated_by*, updated_at)
 - `audit_logs` (**id**, *user_id*, action, entity, entity_id, detail, ip, created_at)
 - `sprints` (mở rộng) (**id**, *project_id*, name, goal, start_date, end_date, jira_id, state, created_at)
-- `user_stories` (**id**, jira_issue_id, code, *project_id*, *module_id*, *sprint_id*, issue_type, title, description, acceptance_criteria, priority, story_points, jira_status, jira_updated_at, current_version, archived, check_reason, *check_kept_by*, check_kept_at, synced_at, *created_by*, created_at, updated_at)
+- `user_stories` (**id**, jira_issue_id, code, *project_id*, *module_id*, *sprint_id*, issue_type, title, description, acceptance_criteria, priority, story_points, jira_status, jira_updated_at, current_version, archived, check_reason, *check_kept_by*, check_kept_at, content_review, content_from, synced_at, *created_by*, created_at, updated_at)
 - `requirement_versions` (**id**, *story_id*, version, title, description, acceptance_criteria, jira_updated_at, changes, source, created_at)
-- `impact_analyses` (**id**, *story_id*, from_version, to_version, *user_id*, *ai_log_id*, created_at)
-- `ai_proposals` (**id**, *analysis_id*, *story_id*, type, *test_case_id*, source_part, source_ac, content, reason, req_version, tc_version, status, *decided_by*, decided_at, note, *result_test_case_id*, created_at)
+- `content_reviews` (**id**, *story_id*, from_version, to_version, decision, test_ids, note, *user_id*, created_at)
+- `impact_analyses` (**id**, *story_id*, from_version, to_version, *user_id*, *ai_log_id*, *test_case_id*, created_at)
+- `ai_proposals` (**id**, *analysis_id*, *story_id*, type, *test_case_id*, source_part, source_ac, content, reason, req_version, tc_version, status, *decided_by*, decided_at, note, *result_test_case_id*, redo_of, created_at)
 - `ai_logs` (**id**, *story_id*, test_case_id, *user_id*, task, provider, model, prompt_masked, pii_found, injection_flag, raw_output, status, attempts, duration_ms, error, created_at)
 - `test_cases` (**id**, code, *story_id*, title, precondition, steps, expected_result, priority, type, status, source, *ai_log_id*, proposal_id, version, req_version, needs_review, review_reason, *created_by*, created_at, updated_at)
 - `test_case_acs` (***test_case_id***, **ac_text**)
@@ -160,7 +161,7 @@ Sinh tự động từ `app/src/db/schema.sql`. Khóa chính in đậm, khóa ng
 - `reviews` (**id**, *test_case_id*, *reviewer_id*, decision, note, created_at)
 - `test_suites` (**id**, *project_id*, name, description, *created_by*, created_at)
 - `test_suite_items` (***suite_id***, ***test_case_id***)
-- `automation_scripts` (mở rộng) (**id**, *test_case_id*, framework, code, *ai_log_id*, *created_by*, created_at, updated_at)
+- `automation_scripts` (mở rộng) (**id**, *test_case_id*, framework, code, tc_version, *ai_log_id*, *created_by*, created_at, updated_at)
 - `test_runs` (**id**, *project_id*, name, run_type, build, environment, due_date, status, *regression_set_id*, *created_by*, created_at, *closed_by*, closed_at)
 - `test_run_items` (**id**, *run_id*, *test_case_id*, tc_version, *assignee_id*)
 - `test_executions` (**id**, *run_id*, *item_id*, *test_case_id*, tc_version, result, note, defect_code, evidence_url, *retest_of*, run_type, log, screenshot, duration_ms, *executed_by*, executed_at)
@@ -292,6 +293,8 @@ Sinh tự động từ `schema.sql` (ý nghĩa lấy từ chú thích của từ
 | check_reason | TEXT | ∈ {NOT_FOUND,TYPE_EXCLUDED} | khác NULL = Cần kiểm tra |
 | check_kept_by | INTEGER | FK → users | [D2] đã chọn Giữ lại, cờ vẫn còn |
 | check_kept_at | TEXT |  |  |
+| content_review | INTEGER | NOT NULL; mặc định 0 | cờ cấp requirement: tiêu đề/mô tả đổi, chưa xét ảnh hưởng tới test |
+| content_from | INTEGER |  | phiên bản trước lần đổi tiêu đề/mô tả đầu tiên chưa xét |
 | synced_at | TEXT |  |  |
 | created_by | INTEGER | FK → users |  |
 | created_at | TEXT | NOT NULL; mặc định datetime('now','localtime') |  |
@@ -312,6 +315,20 @@ Sinh tự động từ `schema.sql` (ý nghĩa lấy từ chú thích của từ
 | source | TEXT | NOT NULL; mặc định 'IMPORT'; ∈ {IMPORT,WEBHOOK,SCHEDULE,MANUAL,SEED} |  |
 | created_at | TEXT | NOT NULL; mặc định datetime('now','localtime') |  |
 
+**content_reviews** – Cờ cấp requirement: QA Lead xét lần đổi tiêu đề/mô tả – không ảnh hưởng test, hoặc gắn cờ một số test
+
+| Thuộc tính | Kiểu | Ràng buộc | Ý nghĩa |
+|---|---|---|---|
+| id | INTEGER | PK |  |
+| story_id | INTEGER | FK → user_stories (CASCADE); NOT NULL |  |
+| from_version | INTEGER | NOT NULL |  |
+| to_version | INTEGER | NOT NULL |  |
+| decision | TEXT | NOT NULL; ∈ {NO_IMPACT,FLAG} |  |
+| test_ids | TEXT | NOT NULL; mặc định '[]' | JSON: test được gắn cờ (FLAG) |
+| note | TEXT |  |  |
+| user_id | INTEGER | FK → users; NOT NULL |  |
+| created_at | TEXT | NOT NULL; mặc định datetime('now','localtime') |  |
+
 **impact_analyses** – BM14: một lần chạy phân tích ảnh hưởng (QĐ15)
 
 | Thuộc tính | Kiểu | Ràng buộc | Ý nghĩa |
@@ -322,6 +339,7 @@ Sinh tự động từ `schema.sql` (ý nghĩa lấy từ chú thích của từ
 | to_version | INTEGER | NOT NULL |  |
 | user_id | INTEGER | FK → users; NOT NULL |  |
 | ai_log_id | INTEGER | FK → ai_logs |  |
+| test_case_id | INTEGER | FK → test_cases (CASCADE) | NULL: phân tích cả requirement; có giá trị: phân tích riêng một test gắn cờ |
 | created_at | TEXT | NOT NULL; mặc định datetime('now','localtime') |  |
 
 **ai_proposals** – BM14, BM15: đề xuất AI và quyết định của QA Lead (QĐ15, QĐ16)
@@ -344,6 +362,7 @@ Sinh tự động từ `schema.sql` (ý nghĩa lấy từ chú thích của từ
 | decided_at | TEXT |  |  |
 | note | TEXT |  |  |
 | result_test_case_id | INTEGER | FK → test_cases (SET NULL) |  |
+| redo_of | INTEGER |  | đề xuất lại của đề xuất gốc này (cùng nhóm, chọn một) |
 | created_at | TEXT | NOT NULL; mặc định datetime('now','localtime') |  |
 
 **ai_logs** – Nhật ký gọi AI (QĐ2, QĐ15, QĐ17)
@@ -460,6 +479,7 @@ Sinh tự động từ `schema.sql` (ý nghĩa lấy từ chú thích của từ
 | test_case_id | INTEGER | FK → test_cases (CASCADE); UNIQUE; NOT NULL |  |
 | framework | TEXT | NOT NULL; mặc định 'playwright' |  |
 | code | TEXT | NOT NULL |  |
+| tc_version | INTEGER |  | phiên bản test case ĐÃ DUYỆT mà script được sinh từ đó |
 | ai_log_id | INTEGER | FK → ai_logs |  |
 | created_by | INTEGER | FK → users |  |
 | created_at | TEXT | NOT NULL; mặc định datetime('now','localtime') |  |

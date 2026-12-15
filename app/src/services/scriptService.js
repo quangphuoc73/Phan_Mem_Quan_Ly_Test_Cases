@@ -40,29 +40,48 @@ function getByTestCase(tcId) {
   return getDb().prepare('SELECT * FROM automation_scripts WHERE test_case_id = ?').get(tcId);
 }
 
+// Script phải dựa trên các bước của test case ĐÃ DUYỆT: test sửa sau khi sinh script (lên phiên bản mới,
+// về Nháp) thì script cũ không còn khớp các bước, phải duyệt lại test rồi sinh lại script
+function staleReason(tc, script) {
+  if (tc.status !== 'APPROVED') return `${tc.code} đang ở trạng thái chưa duyệt: duyệt ca kiểm thử trước, rồi sinh lại kịch bản`;
+  if (script.tc_version !== tc.version) {
+    return `Kịch bản sinh từ ${tc.code} ${script.tc_version ? 'v' + script.tc_version : 'phiên bản cũ'}, ca kiểm thử đã duyệt hiện ở v${tc.version}: bấm Sinh lại kịch bản để AI viết theo các bước đã duyệt`;
+  }
+  return null;
+}
+
+// Script kèm trạng thái: cảnh báo kiểm tra tĩnh và script có còn khớp bản test đã duyệt không
+function info(tcId) {
+  const s = getByTestCase(tcId);
+  if (!s) return null;
+  const reason = staleReason(testCases.get(tcId), s);
+  return { ...s, warnings: staticCheck(s.code), stale: Boolean(reason), stale_reason: reason };
+}
+
 async function generate(tcId, userId) {
   const tc = testCases.get(tcId);
-  if (tc.status !== 'APPROVED') throw conflict('Chỉ sinh script cho test case đã được duyệt');
+  if (tc.status !== 'APPROVED') throw conflict('Chỉ sinh kịch bản cho ca kiểm thử đã được duyệt');
   const { code, aiLogId } = await ai.generateScript(tc, tc.base_url, userId);
   const existing = getByTestCase(tcId);
   if (existing) {
     getDb()
-      .prepare("UPDATE automation_scripts SET code = ?, ai_log_id = ?, updated_at = datetime('now','localtime') WHERE id = ?")
-      .run(code, aiLogId, existing.id);
+      .prepare("UPDATE automation_scripts SET code = ?, tc_version = ?, ai_log_id = ?, updated_at = datetime('now','localtime') WHERE id = ?")
+      .run(code, tc.version, aiLogId, existing.id);
   } else {
     getDb()
-      .prepare('INSERT INTO automation_scripts (test_case_id, code, ai_log_id, created_by) VALUES (?, ?, ?, ?)')
-      .run(tcId, code, aiLogId, userId);
+      .prepare('INSERT INTO automation_scripts (test_case_id, code, tc_version, ai_log_id, created_by) VALUES (?, ?, ?, ?, ?)')
+      .run(tcId, code, tc.version, aiLogId, userId);
   }
-  return { ...getByTestCase(tcId), warnings: staticCheck(code) };
+  return info(tcId);
 }
 
 function save(tcId, code) {
   const s = getByTestCase(tcId);
-  if (!s) throw notFound('Test case chưa có script');
-  if (typeof code !== 'string' || code.length > 50000) throw badRequest('Script không hợp lệ');
+  if (!s) throw notFound('Ca kiểm thử chưa có kịch bản');
+  if (typeof code !== 'string' || code.length > 50000) throw badRequest('Kịch bản không hợp lệ');
+  // Sửa tay mã script không đổi phiên bản test mà script dựa vào
   getDb().prepare("UPDATE automation_scripts SET code = ?, updated_at = datetime('now','localtime') WHERE id = ?").run(code, s.id);
-  return { ...getByTestCase(tcId), warnings: staticCheck(code) };
+  return info(tcId);
 }
 
 function runnerAvailable() {
@@ -106,11 +125,13 @@ function parseReport(out) {
 // Chạy script đã lưu của test case bằng worker Playwright; trả kết quả, log, ảnh lỗi. Không ghi vào CSDL.
 async function execute(tc) {
   const script = getByTestCase(tc.id);
-  if (!script) throw notFound('Test case chưa có script, hãy sinh script trước');
+  if (!script) throw notFound('Ca kiểm thử chưa có kịch bản, hãy sinh kịch bản trước');
+  const stale = staleReason(tc, script);
+  if (stale) throw conflict(stale);
   const problems = staticCheck(script.code);
-  if (problems.length) throw badRequest(`Script bị chặn vì lý do an toàn: ${problems.join('; ')}`);
+  if (problems.length) throw badRequest(`Kịch bản bị chặn vì lý do an toàn: ${problems.join('; ')}`);
   if (!runnerAvailable()) {
-    throw new AppError(503, 'Worker chạy test chưa được cài. Chạy: cd automation && npm install');
+    throw new AppError(503, 'Trình chạy kiểm thử tự động chưa được cài. Chạy: cd automation && npm install');
   }
 
   const genDir = path.join(config.runner.dir, 'specs', 'generated');
@@ -131,7 +152,7 @@ async function execute(tc) {
   if (r.killed) {
     log = `Quá thời gian cho phép (${timeoutMs / 1000}s), tiến trình đã bị dừng`;
   } else if (!results || !results.length) {
-    log = `Không chạy được script.\n${(r.err || r.out).slice(0, 3000)}`;
+    log = `Không chạy được kịch bản.\n${(r.err || r.out).slice(0, 3000)}`;
   } else {
     const failed = results.find((x) => x.status !== 'passed');
     result = failed ? 'FAIL' : 'PASS';
@@ -152,12 +173,12 @@ async function execute(tc) {
 
 // YC19 (ngoài MVP): kết quả chạy tự động được ghi vào một test trong Test Run đang mở (QĐ5), giống ghi thủ công
 async function run(tcId, user, { run_id: runId, item_id: itemId } = {}) {
-  if (!runId || !itemId) throw badRequest('Chọn Test Run và test trong đợt để ghi kết quả chạy tự động (QĐ5)');
+  if (!runId || !itemId) throw badRequest('Chọn đợt kiểm thử và ca kiểm thử trong đợt để ghi kết quả chạy tự động (QĐ5)');
   // Kiểm tra đợt, quyền và test trong đợt TRƯỚC khi chạy, để không chạy xong mới bị từ chối hoặc ghi nhầm test
   const { item } = runs.recordableItem(runId, itemId, user);
-  if (item.test_case_id !== Number(tcId)) throw badRequest('Test trong đợt không khớp với test case của script');
+  if (item.test_case_id !== Number(tcId)) throw badRequest('Ca kiểm thử trong đợt không khớp với ca kiểm thử của kịch bản');
   const tc = testCases.get(tcId);
-  if (tc.status !== 'APPROVED') throw conflict('Chỉ chạy test case đã được duyệt (QĐ5)');
+  if (tc.status !== 'APPROVED') throw conflict('Chỉ chạy ca kiểm thử đã được duyệt (QĐ5)');
   const { result, log, screenshot, duration_ms } = await execute(tc);
   const rec = runs.record(runId, itemId, { result, note: `Chạy tự động bằng Playwright` }, user, {
     run_type: 'AUTO',
@@ -166,7 +187,7 @@ async function run(tcId, user, { run_id: runId, item_id: itemId } = {}) {
     duration_ms,
   });
   // Script gắn với test case, không gắn phiên bản: test đã sửa sau khi vào đợt thì script có thể theo phiên bản mới
-  if (tc.version > item.tc_version) rec.warnings.push(`Đợt cố định ${tc.code} v${item.tc_version}, script có thể đã theo phiên bản mới v${tc.version}`);
+  if (tc.version > item.tc_version) rec.warnings.push(`Đợt cố định ${tc.code} v${item.tc_version}, kịch bản có thể đã theo phiên bản mới v${tc.version}`);
   return rec;
 }
 
@@ -177,4 +198,4 @@ async function tryRun(tcId) {
   return { ...(await execute(tc)), dry_run: true };
 }
 
-module.exports = { generate, save, run, tryRun, getByTestCase, staticCheck, runnerAvailable };
+module.exports = { generate, save, run, tryRun, getByTestCase, info, staticCheck, runnerAvailable };

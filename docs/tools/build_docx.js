@@ -14,7 +14,7 @@ const {
 const COVER = require('./cover');
 
 const DOCS = path.join(__dirname, '..');
-const FILES = fs.readdirSync(DOCS).filter((f) => /^\d\d[a-z]?_.*\.md$/.test(f)).sort();
+const FILES = fs.readdirSync(DOCS).filter((f) => /^BC\d_.*\.md$/.test(f)).sort();
 const HTML = path.join(DOCS, 'BaoCaoDoAn.html');
 const CHROME = ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', 'C:/Program Files/Google/Chrome/Application/chrome.exe']
   .find((p) => fs.existsSync(p));
@@ -264,7 +264,7 @@ function cover(staticToc = false) {
       // Bản để xuất PDF: LibreOffice không cập nhật trường mục lục nên liệt kê sẵn tên các chương
       ? FILES.map((f) => new Paragraph({ spacing: { after: 100 }, children: [new TextRun({ text: fs.readFileSync(path.join(DOCS, f), 'utf8').match(/^# (.+)$/m)[1], size: 26 })] }))
       : [new Paragraph({ children: [new TextRun({ text: 'Trong Word: nhấn chuột phải vào mục lục → Update Field (Cập nhật trường) để cập nhật số trang.', italics: true, size: 20, color: '666666' })] }),
-        new TableOfContents('Mục lục', { hyperlink: true, headingStyleRange: '1-3' })]),
+        new TableOfContents('Mục lục', { hyperlink: true, headingStyleRange: '1-2' })]),
     new Paragraph({ children: [new PageBreak()] }),
   ];
 }

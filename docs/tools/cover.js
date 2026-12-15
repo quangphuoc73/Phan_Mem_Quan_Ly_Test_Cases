@@ -14,5 +14,5 @@ module.exports = {
   ],
   className: '[Lớp SE104.xxx]',
   lecturer: '[Tên giảng viên hướng dẫn]',
-  place: 'TP. Hồ Chí Minh, tháng 11 năm 2026',
+  place: 'TP. Hồ Chí Minh, tháng 12 năm 2026',
 };

@@ -1,4 +1,4 @@
-// IT-31 → IT-50: YC2 sinh test bằng AI, YC3 soạn thảo và Đã xem lại, YC4 duyệt, YC7 tra cứu, YC9 xuất Excel, YC10 tham số,
+// IT-31 → IT-50: YC2 sinh test bằng AI, YC3 soạn thảo và Đã xem lại, YC4 duyệt, YC7 tra cứu, YC9 xuất Excel, YC10 tham số, IT-93 cờ cấp requirement,
 // bảo mật khi gọi AI (QĐ1–QĐ4, QĐ7, QĐ9, QĐ10)
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -18,13 +18,13 @@ test('IT-31 QĐ1, QĐ3: requirement Thiếu AC thì AI không sinh test; vẫn s
   const petins5 = getDb().prepare("SELECT id FROM user_stories WHERE code = 'PETINS-5'").get().id;
   const res = await tester.post(`/api/stories/${petins5}/generate`);
   assert.equal(res.status, 400);
-  assert.match(res.body.error, /AC/);
+  assert.match(res.body.error, /tiêu chí/);
   const tc = await tester.post('/api/testcases').send(manual(petins5));
   assert.equal(tc.status, 201);
   assert.deepEqual(tc.body.acs, []);
   const sub = await tester.post('/api/testcases/submit').send({ ids: [tc.body.id] });
   assert.equal(sub.status, 409);
-  assert.match(sub.body.error, /chưa liên kết AC/);
+  assert.match(sub.body.error, /chưa liên kết tiêu chí/);
 });
 
 test('IT-32 YC2 – QĐ2: AI sinh test ở trạng thái Nháp, nguồn AI; mỗi test chỉ rõ AC liên quan; mọi AC đều được bao phủ', async () => {
@@ -128,6 +128,8 @@ test('IT-39 QĐ3 [2.2] [D1]: Đã xem lại hàng loạt – bắt buộc lý do
   const a = approvedTest(story, { acs: [story.acs[0]] });
   const b = approvedTest(story, { acs: [story.acs[1]], title: 'Kiểm tra bắt buộc chọn thú cưng' });
   changeRequirement(story, { description: 'Là chủ thú cưng, tôi muốn gửi yêu cầu bồi thường trực tuyến để được hoàn tiền nhanh.' });
+  assert.ok([a, b].every((t) => tcRow(t.id).needs_review === 0), 'mô tả đổi: chỉ gắn cờ cấp requirement');
+  assert.equal((await tester.post(`/api/stories/${story.id}/content-review`).send({ decision: 'FLAG', test_ids: [a.id, b.id] })).status, 200);
   assert.ok([a, b].every((t) => tcRow(t.id).needs_review === 1 && tcRow(t.id).review_reason === 'CONTENT_CHANGED'));
   assert.equal((await tester.post('/api/testcases/recheck').send({ ids: [a.id, b.id] })).status, 400);
   const ok = await tester.post('/api/testcases/recheck').send({ ids: [a.id, b.id], reason: 'Chỉ đổi câu chữ mô tả, không ảnh hưởng các bước' });
@@ -184,6 +186,7 @@ test('IT-40a QĐ3: Đã xem lại test có AC đã đổi – phải xác nhận
   assert.deepEqual((await tester.get(`/api/testcases/${t.id}`)).body.acs, [newAc]);
   // Lần đổi sau test vẫn được theo dõi; xác nhận hàng loạt bị chặn và không gỡ cờ test nào
   changeRequirement(story, { title: 'Gửi yêu cầu bồi thường trực tuyến' });
+  assert.equal((await tester.post(`/api/stories/${story.id}/content-review`).send({ decision: 'FLAG', test_ids: [other.id] })).status, 200);
   const cur = getDb().prepare('SELECT acceptance_criteria c FROM user_stories WHERE id = ?').get(story.id).c;
   changeRequirement(story, { acceptance_criteria: cur.replace(newAc, 'Bắt buộc chọn thú cưng và ngày khám') });
   assert.equal(tcRow(t.id).needs_review, 1);
@@ -227,7 +230,7 @@ test('IT-40c QĐ3: test còn liên kết AC đã đổi hoặc bị bỏ thì ch
   changeRequirement(story, { acceptance_criteria: story.acceptance_criteria.replace(ac2, newAc) });
   const blocked = await tester.post('/api/testcases/submit').send({ ids: [id] });
   assert.equal(blocked.status, 409);
-  assert.match(blocked.body.error, /gán lại AC/);
+  assert.match(blocked.body.error, /gán lại tiêu chí/);
   await tester.put(`/api/testcases/${id}`).send({ expected_result: 'Báo lỗi hợp đồng hết hạn', acs: [newAc] });
   assert.equal((await tester.post('/api/testcases/submit').send({ ids: [id] })).status, 200);
 });
@@ -236,7 +239,7 @@ test('IT-41 YC7 – QĐ7: tra cứu kết hợp điều kiện (AND), từ khóa
   const tester = await as('tester');
   const story = createStory();
   const flaggedTc = approvedTest(story);
-  changeRequirement(story, { title: 'Gửi yêu cầu bồi thường trực tuyến' });
+  changeRequirement(story, { acceptance_criteria: story.acceptance_criteria.replace(story.acs[0], `${story.acs[0]} (sửa)`) });
   const all = (await tester.get('/api/testcases?project_id=1&status=APPROVED&type=Negative')).body;
   assert.ok(all.length >= 1 && all.every((t) => t.status === 'APPROVED' && t.type === 'Negative' && t.project_id === 1));
   const byCode = (await tester.get('/api/testcases?q=PETINS-1-TC0')).body;
@@ -269,9 +272,9 @@ test('IT-43 YC9 – QĐ9: xuất Excel đúng danh sách đang lọc, có cột 
   assert.match(res.headers['content-type'], /spreadsheetml/);
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(res.body);
-  const ws = wb.getWorksheet('Test cases');
+  const ws = wb.getWorksheet('Ca kiểm thử');
   const header = ws.getRow(1).values.filter(Boolean);
-  ['AC liên kết', 'Test Suite', 'Test Run', 'Phiên bản', 'Cần xem lại', 'Requirement (Jira)'].forEach((h) => assert.ok(header.includes(h), h));
+  ['Tiêu chí liên kết', 'Bộ kiểm thử', 'Đợt kiểm thử', 'Phiên bản', 'Cần xem lại', 'Yêu cầu (Jira)'].forEach((h) => assert.ok(header.includes(h), h));
   assert.equal(ws.rowCount - 1, expected.length);
   assert.match(ws.getRow(2).getCell(14).value, /Smoke test/);
 });
@@ -345,4 +348,44 @@ test('IT-50 Nhật ký hoạt động ghi lại thao tác duyệt và Đã xem l
   const n = (a) => getDb().prepare('SELECT COUNT(*) n FROM audit_logs WHERE action LIKE ?').get(a).n;
   assert.ok(n('REVIEW_%') >= 2);
   assert.ok(n('RECHECK_TESTCASE') >= 2);
+});
+
+test('IT-93 Cờ cấp requirement: sửa chữ nhỏ không gắn cờ; tiêu đề/mô tả đổi thật chỉ gắn một cờ cho requirement; Không ảnh hưởng test gỡ cờ cũ, giữ test có AC đã đổi', async () => {
+  const tester = await as('tester');
+  const story = createStory();
+  const a = approvedTest(story, { acs: [story.acs[0]] });
+  const b = approvedTest(story, { acs: [story.acs[1]], title: 'Kiểm tra bắt buộc chọn thú cưng' });
+  const st = () => getDb().prepare('SELECT * FROM user_stories WHERE id = ?').get(story.id);
+
+  // Sửa chữ nhỏ (khoảng trắng, dấu câu, hoa/thường): có phiên bản mới nhưng không gắn cờ gì
+  const cur = st();
+  changeRequirement(story, { title: `${cur.title.toUpperCase()}.`, description: cur.description.replace(' ', '  ') });
+  assert.equal(st().current_version, 2);
+  assert.equal(st().content_review, 0);
+  assert.ok([a, b].every((t) => tcRow(t.id).needs_review === 0));
+  assert.equal((await tester.post(`/api/stories/${story.id}/content-review`).send({ decision: 'NO_IMPACT', note: 'abc' })).status, 409, 'không có gì để xét');
+
+  // Đổi thật: một cờ cấp requirement, mốc là phiên bản trước lần đổi đầu tiên chưa xét
+  changeRequirement(story, { title: 'Gửi yêu cầu bồi thường qua ứng dụng' });
+  changeRequirement(story, { description: 'Là chủ thú cưng, tôi muốn gửi yêu cầu bồi thường bằng điện thoại.' });
+  assert.deepEqual([st().content_review, st().content_from, st().current_version], [1, 2, 4]);
+  assert.ok([a, b].every((t) => tcRow(t.id).needs_review === 0));
+
+  // Cờ cũ theo kiểu trước đây (CONTENT_CHANGED trên test) và một test có AC đã đổi
+  getDb().prepare("UPDATE test_cases SET needs_review = 1, review_reason = 'CONTENT_CHANGED' WHERE id = ?").run(a.id);
+  changeRequirement(story, { acceptance_criteria: st().acceptance_criteria.replace(story.acs[1], `${story.acs[1]} (sửa)`) });
+  assert.equal(tcRow(b.id).review_reason, 'AC_CHANGED');
+
+  assert.equal((await (await as('poba')).post(`/api/stories/${story.id}/content-review`).send({ decision: 'NO_IMPACT', note: 'abc' })).status, 403);
+  assert.equal((await tester.post(`/api/stories/${story.id}/content-review`).send({ decision: 'NO_IMPACT' })).status, 400, 'bắt buộc lý do');
+  assert.equal((await tester.post(`/api/stories/${story.id}/content-review`).send({ decision: 'FLAG', test_ids: [] })).status, 400);
+  const r = await tester.post(`/api/stories/${story.id}/content-review`).send({ decision: 'NO_IMPACT', note: 'Chỉ đổi cách diễn đạt' });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.cleared, [tcRow(a.id).code]);
+  assert.deepEqual([tcRow(a.id).needs_review, tcRow(a.id).req_version], [0, 5]);
+  assert.equal(tcRow(b.id).needs_review, 1, 'test có AC đã đổi vẫn phải xem lại riêng');
+  assert.equal(st().content_review, 0);
+  const log = getDb().prepare('SELECT * FROM content_reviews WHERE story_id = ?').get(story.id);
+  assert.deepEqual([log.decision, log.from_version, log.to_version, log.user_id], ['NO_IMPACT', 2, 5, UID.tester]);
+  assert.match(getDb().prepare('SELECT reason FROM recheck_logs WHERE test_case_id = ?').get(a.id).reason, /không ảnh hưởng ca kiểm thử – Chỉ đổi cách diễn đạt/);
 });

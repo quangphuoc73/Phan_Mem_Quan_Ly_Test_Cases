@@ -32,7 +32,7 @@ GROUPS = [
     ('Requirement, dự án, người dùng', '#dae8fc', '#6c8ebf',
      ['projects', 'modules', 'project_members', 'users', 'sync_logs', 'parameters', 'audit_logs', 'sprints']),
     ('Requirement và AI', '#e1d5e7', '#9673a6',
-     ['user_stories', 'requirement_versions', 'impact_analyses', 'ai_proposals', 'ai_logs']),
+     ['user_stories', 'requirement_versions', 'content_reviews', 'impact_analyses', 'ai_proposals', 'ai_logs']),
     ('Test case', '#d5e8d4', '#82b366',
      ['test_cases', 'test_case_acs', 'test_case_versions', 'recheck_logs', 'reviews', 'test_suites', 'test_suite_items', 'automation_scripts']),
     ('Test Run, regression, kiểm thử lại', '#fff2cc', '#d6b656',
@@ -48,8 +48,8 @@ WHO = {'created_by', 'changed_by', 'updated_by', 'user_id', 'reviewer_id', 'exec
 EXTRA = {
     'users': ['username', 'role'], 'projects': ['code', 'jira_key'], 'modules': ['name'], 'project_members': [],
     'sync_logs': ['source', 'status'], 'parameters': ['value'], 'audit_logs': ['action'], 'sprints': ['name'],
-    'user_stories': ['code', 'title', 'current_version', 'archived', 'check_reason'],
-    'requirement_versions': ['version', 'changes'], 'impact_analyses': ['from_version', 'to_version'],
+    'user_stories': ['code', 'title', 'current_version', 'archived', 'check_reason', 'content_review'],
+    'requirement_versions': ['version', 'changes'], 'content_reviews': ['decision'], 'impact_analyses': ['from_version', 'to_version'],
     'ai_proposals': ['type', 'source_part', 'status'], 'ai_logs': ['task', 'status'],
     'test_cases': ['code', 'status', 'version', 'req_version', 'needs_review'], 'test_case_acs': [],
     'test_case_versions': ['version'], 'recheck_logs': ['reason'], 'reviews': ['decision'], 'test_suites': ['name'],
@@ -259,6 +259,56 @@ def export_svg(drawio_file):
 # ---------------------------------------------------------------------------
 # Lược đồ quan hệ và từ điển dữ liệu cho chương 4
 # ---------------------------------------------------------------------------
+def col_rows(t, tables, notes):
+    n = notes.get(t, {})
+    rows = ['| STT | Thuộc tính | Kiểu | Ràng buộc | Ý nghĩa |', '|---|---|---|---|---|']
+    for i, c in enumerate(tables[t], 1):
+        cons = []
+        if c['pk']:
+            cons.append('PK')
+        if c['fk']:
+            od = c['fk']['on_delete']
+            cons.append(f"FK → {c['fk']['table']}" + (f' ({od})' if od and od != 'NO ACTION' else ''))
+        if c['uk']:
+            cons.append('UNIQUE')
+        if c['notnull'] and not c['pk']:
+            cons.append('NOT NULL')
+        if c['default'] is not None:
+            cons.append(f"mặc định {c['default']}")
+        chk = n.get('checks', {}).get(c['name'])
+        if chk:
+            cons.append(f'∈ {{{chk}}}')
+        rows.append(f"| {i} | {c['name']} | {c['type']} | {'; '.join(cons)} | {n.get('cols', {}).get(c['name'], '')} |")
+    return rows
+
+
+def report_markdown(tables, notes):
+    """Mục 4.2 (danh sách bảng) và 4.3 (mô tả từng bảng) của báo cáo theo mục lục mẫu (BC4_ThietKeDuLieu.md)."""
+    lines = ['## 4.2. Danh sách các bảng dữ liệu\n',
+             f'Cơ sở dữ liệu gồm **{len(tables)} bảng**, chia 4 nhóm như sơ đồ logic. Danh sách sinh tự động từ `app/src/db/schema.sql` '
+             'bằng lệnh `python3 docs/erd/generate_erd.py`. Bảng đánh dấu (mở rộng) thuộc phần ngoài MVP.\n',
+             '| STT | Tên bảng | Nhóm | Ý nghĩa | Số thuộc tính |', '|---|---|---|---|---|']
+    i = 0
+    for gname, _, _, names in GROUPS:
+        for t in names:
+            i += 1
+            head = notes.get(t, {}).get('head', '')
+            lines.append(f"| {i} | `{t}`{' (mở rộng)' if t in EXT else ''} | {gname} | {head} | {len(tables[t])} |")
+    lines += ['', '## 4.3. Mô tả từng bảng dữ liệu\n',
+              'Kiểu dữ liệu: INTEGER, TEXT (ngày giờ lưu dạng TEXT ISO, danh sách lưu JSON). PK: khóa chính; FK: khóa ngoại; '
+              'CASCADE / SET NULL: hành vi khi xóa dòng cha; ∈ {…}: miền giá trị ràng buộc bằng CHECK.\n']
+    i = 0
+    for _, _, _, names in GROUPS:
+        for t in names:
+            i += 1
+            head = notes.get(t, {}).get('head', '')
+            lines.append(f"### 4.3.{i}. Bảng {t}{' (mở rộng)' if t in EXT else ''}\n")
+            if head:
+                lines.append(f'*Ý nghĩa:* {head}\n')
+            lines += col_rows(t, tables, notes) + ['']
+    return '\n'.join(lines) + '\n'
+
+
 def schema_markdown(tables, notes, rels):
     order = [t for _, _, _, names in GROUPS for t in names]
     lines = [f'### Lược đồ quan hệ ({len(tables)} bảng, {rels} khóa ngoại)\n',
@@ -325,6 +375,14 @@ def main():
         text = re.sub(r'### Lược đồ quan hệ.*?(?=Lược đồ đầy đủ: )', lambda _: block + '\n', text, flags=re.S)
     CHAPTER.write_text(text, encoding='utf-8')
     print(f'Đã cập nhật lược đồ quan hệ và từ điển dữ liệu ({len(tables)} bảng, {total_fk} khóa ngoại) trong {CHAPTER.name}')
+    report = DOCS / 'BC4_ThietKeDuLieu.md'
+    if report.exists():
+        rt = report.read_text(encoding='utf-8')
+        rblock = ('<!-- BANG:BEGIN (sinh tự động bởi docs/erd/generate_erd.py, đừng sửa tay) -->\n'
+                  f'{report_markdown(tables, notes)}<!-- BANG:END -->\n')
+        rt = re.sub(r'<!-- BANG:BEGIN.*?<!-- BANG:END -->\n', lambda _: rblock, rt, flags=re.S)
+        report.write_text(rt, encoding='utf-8')
+        print(f'Đã cập nhật danh sách và mô tả bảng trong {report.name}')
 
 
 if __name__ == '__main__':

@@ -17,11 +17,11 @@ const app = document.getElementById('app');
 const NAV = [
   { group: 'Nghiệp vụ' },
   { hash: '#/dashboard', label: 'Tổng quan & báo cáo', icon: '📊' },
-  { hash: '#/stories', label: 'Requirement (Jira)', icon: '📝' },
-  { hash: '#/testcases', label: 'Test case', icon: '🧪' },
-  { hash: '#/review', label: 'Duyệt test case', icon: '✅', perm: 'testcase:review', badge: true },
-  { hash: '#/suites', label: 'Test Suite', icon: '🗂️' },
-  { hash: '#/runs', label: 'Test Run', icon: '▶️' },
+  { hash: '#/stories', label: 'Yêu cầu (Jira)', icon: '📝' },
+  { hash: '#/testcases', label: 'Ca kiểm thử', icon: '🧪' },
+  { hash: '#/review', label: 'Duyệt ca kiểm thử', icon: '✅', perm: 'testcase:review', badge: true },
+  { hash: '#/suites', label: 'Bộ kiểm thử', icon: '🗂️' },
+  { hash: '#/runs', label: 'Đợt kiểm thử', icon: '▶️' },
   { hash: '#/proposals', label: 'Đề xuất AI', icon: '✨', perm: 'ai:use' },
   { hash: '#/retests', label: 'Sửa lỗi & kiểm thử lại', icon: '🔁' },
   { hash: '#/sprints', label: 'Sprint (mở rộng)', icon: '🏃', flag: 'sprint' },
@@ -91,9 +91,9 @@ function renderLogin() {
     <section class="login-hero">
       <div class="brand"><div class="brand-logo">✓</div> AI TestCase Manager</div>
       <h1>Quản lý kiểm thử<br>có hỗ trợ trí tuệ nhân tạo</h1>
-      <p>Requirement đồng bộ một chiều từ Jira. AI sinh test case từ acceptance criteria; khi requirement đổi, AI chỉ ra test nào cần sửa,
-      test nào cần chạy lại. Mọi thay đổi do con người duyệt.</p>
-      <div class="flow"><span>📝 Requirement từ Jira</span><span>🤖 AI sinh test case</span><span>✅ QA Lead duyệt</span><span>▶️ Test Run</span><span>🔁 Requirement đổi → AI phân tích ảnh hưởng</span><span>📊 Báo cáo</span></div>
+      <p>Yêu cầu đồng bộ một chiều từ Jira. AI sinh ca kiểm thử từ tiêu chí chấp nhận; khi yêu cầu đổi, AI chỉ ra ca kiểm thử nào cần sửa,
+      ca kiểm thử nào cần chạy lại. Mọi thay đổi do con người duyệt.</p>
+      <div class="flow"><span>📝 Yêu cầu từ Jira</span><span>🤖 AI sinh ca kiểm thử</span><span>✅ Trưởng nhóm QA duyệt</span><span>▶️ Đợt kiểm thử</span><span>🔁 Yêu cầu đổi → AI phân tích ảnh hưởng</span><span>📊 Báo cáo</span></div>
       <p class="small" style="margin-top:32px">Đồ án môn SE104 – Nhập môn Công nghệ phần mềm · Trường ĐH Công nghệ Thông tin – ĐHQG-HCM</p>
     </section>
     <section class="login-form">
@@ -103,9 +103,9 @@ function renderLogin() {
         <div class="field"><label for="password">Mật khẩu</label><input id="password" name="password" type="password" required autocomplete="current-password"></div>
         <div id="login-error"></div>
         <button class="btn primary" style="width:100%;justify-content:center" type="submit" id="login-btn">Đăng nhập</button>
-        <p class="hint mt">Tài khoản demo (bấm để điền nhanh):</p>
+        <p class="hint mt">Tài khoản dùng thử (bấm để điền nhanh):</p>
         <div class="demo-accounts">
-          ${[['admin', 'Admin@123', 'Admin'], ['qalead', 'QaLead@123', 'QA Lead'], ['poba', 'PoBa@1234', 'PO / BA'], ['tester', 'Tester@123', 'Tester'], ['dev', 'Dev@123456', 'Developer']]
+          ${[['admin', 'Admin@123', 'Quản trị viên'], ['qalead', 'QaLead@123', 'Trưởng nhóm QA'], ['poba', 'PoBa@1234', 'PO / BA'], ['tester', 'Tester@123', 'Kiểm thử viên'], ['dev', 'Dev@123456', 'Lập trình viên']]
             .map(([u, p, r]) => `<button type="button" class="btn sm" data-u="${u}" data-p="${p}"><b>${r}</b>&nbsp;<span class="muted">${u}</span></button>`).join('')}
         </div>
       </form>
@@ -149,8 +149,8 @@ function renderLayout() {
       <nav class="nav">${navHtml}</nav>
       <div class="nav-group">Mô hình AI</div>
       <div class="small" style="padding:0 10px">
-        <div>Provider: <b style="color:#fff">${esc(ai.provider)}</b></div>
-        <div>Model: ${esc(ai.model)}</div>
+        <div>Nhà cung cấp: <b style="color:#fff">${esc(ai.provider)}</b></div>
+        <div>Mô hình: ${esc(ai.model)}</div>
       </div>
     </aside>
     <div class="main">

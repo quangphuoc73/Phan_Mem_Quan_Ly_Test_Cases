@@ -7,11 +7,11 @@ const { badRequest, conflict, notFound, forbidden } = require('../utils/errors')
 // QĐ14 [2.1]: ĐIỀU KIỆN CHẠY dùng chung cho YC14 và YC17.
 // Trả về null nếu đủ điều kiện, ngược lại trả lý do.
 function ineligibleReason(tc) {
-  if (!tc) return 'Không tìm thấy test case';
-  if (tc.status !== 'APPROVED') return 'Test chưa được duyệt';
-  if (tc.needs_review) return 'Test đang có cờ Cần xem lại';
-  if (tc.story_archived) return 'Requirement đã lưu trữ';
-  if (tc.story_check_reason) return 'Requirement đang Cần kiểm tra';
+  if (!tc) return 'Không tìm thấy ca kiểm thử';
+  if (tc.status !== 'APPROVED') return 'Ca kiểm thử chưa được duyệt';
+  if (tc.needs_review) return 'Ca kiểm thử đang có cờ Cần xem lại';
+  if (tc.story_archived) return 'Yêu cầu đã lưu trữ';
+  if (tc.story_check_reason) return 'Yêu cầu đang Cần kiểm tra';
   return null;
 }
 
@@ -37,7 +37,7 @@ const runSchema = z.object({
   project_id: z.coerce.number().int().positive(),
   name: z.string().trim().min(3, 'Tên đợt tối thiểu 3 ký tự').max(200),
   run_type: z.enum(['NORMAL', 'RETEST', 'REGRESSION']).default('NORMAL'),
-  build: z.string().trim().min(1, 'Phải nhập build đang kiểm thử').max(50),
+  build: z.string().trim().min(1, 'Phải nhập bản dựng đang kiểm thử').max(50),
   environment: z.string().trim().min(1, 'Phải nhập môi trường kiểm thử').max(100),
   due_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Hạn hoàn thành dạng YYYY-MM-DD').nullable().optional(),
   suite_id: z.coerce.number().int().positive().optional(),
@@ -49,14 +49,26 @@ const runSchema = z.object({
 function checkAssignee(userId) {
   if (userId == null) return null;
   const u = getDb().prepare('SELECT id, role, active FROM users WHERE id = ?').get(userId);
-  if (!u || !u.active || !['QA_LEAD', 'TESTER'].includes(u.role)) throw badRequest('Người được giao phải là QA Lead hoặc Tester đang hoạt động (QĐ14)');
+  if (!u || !u.active || !['QA_LEAD', 'TESTER'].includes(u.role)) throw badRequest('Người được giao phải là Trưởng nhóm QA hoặc Kiểm thử viên đang hoạt động (QĐ14)');
   return u.id;
+}
+
+// QĐ14: danh sách chọn người được giao – QA Lead/Tester đang hoạt động là thành viên dự án (ghép từ Jira);
+// dự án chưa ghép được thành viên nào (tài khoản Jira không khớp email/họ tên) thì hiện mọi QA Lead/Tester đang hoạt động
+function assignees(projectId) {
+  const db = getDb();
+  const members = db.prepare(
+    `SELECT u.id, u.username, u.full_name, u.role FROM project_members pm JOIN users u ON u.id = pm.user_id
+     WHERE pm.project_id = ? AND u.active = 1 AND u.role IN ('QA_LEAD','TESTER') ORDER BY u.full_name`
+  ).all(projectId);
+  if (members.length) return members;
+  return db.prepare("SELECT id, username, full_name, role FROM users WHERE active = 1 AND role IN ('QA_LEAD','TESTER') ORDER BY full_name").all();
 }
 
 function suiteTestIds(suiteId, projectId) {
   const s = getDb().prepare('SELECT project_id FROM test_suites WHERE id = ?').get(suiteId);
-  if (!s) throw notFound('Không tìm thấy Test Suite');
-  if (s.project_id !== projectId) throw badRequest('Test Suite không thuộc dự án của đợt');
+  if (!s) throw notFound('Không tìm thấy bộ kiểm thử');
+  if (s.project_id !== projectId) throw badRequest('Bộ kiểm thử không thuộc dự án của đợt');
   return getDb().prepare('SELECT test_case_id id FROM test_suite_items WHERE suite_id = ?').all(suiteId).map((r) => r.id);
 }
 
@@ -68,7 +80,7 @@ function addTestsTx(run, ids, assigneeId) {
   const skipped = [];
   for (const e of eligibility([...new Set(ids)])) {
     let reason = e.reason;
-    if (!reason && e.project_id !== run.project_id) reason = 'Test không thuộc dự án của đợt';
+    if (!reason && e.project_id !== run.project_id) reason = 'Ca kiểm thử không thuộc dự án của đợt';
     if (reason) {
       skipped.push({ id: e.id, code: e.code, reason });
       continue;
@@ -83,7 +95,7 @@ function create(input, userId, extra = {}) {
   if (!getDb().prepare('SELECT 1 FROM projects WHERE id = ?').get(d.project_id)) throw badRequest('Dự án không tồn tại');
   const assignee = checkAssignee(d.assignee_id ?? null);
   const ids = [...d.test_case_ids, ...(d.suite_id ? suiteTestIds(d.suite_id, d.project_id) : [])];
-  if (!ids.length) throw badRequest('Chọn Test Suite hoặc ít nhất một test case');
+  if (!ids.length) throw badRequest('Chọn bộ kiểm thử hoặc ít nhất một ca kiểm thử');
   const db = getDb();
   return db.transaction(() => {
     const id = Number(
@@ -93,7 +105,7 @@ function create(input, userId, extra = {}) {
       ).run(d.project_id, d.name, d.run_type, d.build, d.environment, d.due_date || null, extra.regressionSetId || null, userId).lastInsertRowid
     );
     const r = addTestsTx({ id, project_id: d.project_id }, ids, assignee);
-    if (!r.added.length) throw conflict(`Không có test nào đủ điều kiện chạy (QĐ14): ${r.skipped.map((s) => `${s.code || s.id} – ${s.reason}`).join('; ')}`);
+    if (!r.added.length) throw conflict(`Không có ca kiểm thử nào đủ điều kiện chạy (QĐ14): ${r.skipped.map((s) => `${s.code || s.id} – ${s.reason}`).join('; ')}`);
     return { run: get(id), skipped: r.skipped };
   })();
 }
@@ -104,7 +116,7 @@ function requireOpen(run) {
 
 function getRow(id) {
   const run = getDb().prepare('SELECT * FROM test_runs WHERE id = ?').get(id);
-  if (!run) throw notFound('Không tìm thấy Test Run');
+  if (!run) throw notFound('Không tìm thấy đợt kiểm thử');
   return run;
 }
 
@@ -119,7 +131,7 @@ function addTests(runId, input) {
     assignee_id: z.coerce.number().int().positive().nullable().optional(),
   }).parse(input);
   const ids = [...d.test_case_ids, ...(d.suite_id ? suiteTestIds(d.suite_id, run.project_id) : [])];
-  if (!ids.length) throw badRequest('Chọn Test Suite hoặc ít nhất một test case');
+  if (!ids.length) throw badRequest('Chọn bộ kiểm thử hoặc ít nhất một ca kiểm thử');
   const assignee = checkAssignee(d.assignee_id ?? null);
   const r = getDb().transaction(() => addTestsTx(run, ids, assignee))();
   return { run: get(runId), ...r };
@@ -130,9 +142,9 @@ function removeItem(runId, itemId) {
   const run = getRow(runId);
   requireOpen(run);
   const item = getDb().prepare('SELECT * FROM test_run_items WHERE id = ? AND run_id = ?').get(itemId, runId);
-  if (!item) throw notFound('Test không có trong đợt');
+  if (!item) throw notFound('Ca kiểm thử không có trong đợt');
   if (getDb().prepare('SELECT 1 FROM test_executions WHERE item_id = ? LIMIT 1').get(itemId)) {
-    throw conflict('Test đã có kết quả trong đợt, không bỏ ra được (QĐ3)');
+    throw conflict('Ca kiểm thử đã có kết quả trong đợt, không bỏ ra được (QĐ3)');
   }
   getDb().prepare('DELETE FROM test_run_items WHERE id = ?').run(itemId);
   return get(runId);
@@ -143,7 +155,7 @@ function assign(runId, itemId, assigneeId) {
   requireOpen(run);
   const a = checkAssignee(assigneeId ?? null);
   const r = getDb().prepare('UPDATE test_run_items SET assignee_id = ? WHERE id = ? AND run_id = ?').run(a, itemId, runId);
-  if (!r.changes) throw notFound('Test không có trong đợt');
+  if (!r.changes) throw notFound('Ca kiểm thử không có trong đợt');
   return get(runId);
 }
 
@@ -154,7 +166,7 @@ function update(runId, input) {
   const d = runSchema.pick({ name: true, build: true, environment: true, due_date: true }).partial().parse(input);
   const changesBuild = (d.build !== undefined && d.build !== run.build) || (d.environment !== undefined && d.environment !== run.environment);
   if (changesBuild && hasResults(runId)) {
-    throw conflict('Đợt đã có kết quả nên build và môi trường đã cố định; muốn chạy build hoặc môi trường khác thì lập đợt mới (QĐ14)');
+    throw conflict('Đợt đã có kết quả nên bản dựng và môi trường đã cố định; muốn chạy bản dựng hoặc môi trường khác thì lập đợt mới (QĐ14)');
   }
   getDb()
     .prepare('UPDATE test_runs SET name = ?, build = ?, environment = ?, due_date = ? WHERE id = ?')
@@ -176,8 +188,8 @@ function recordableItem(runId, itemId, user) {
   const run = getRow(runId);
   requireOpen(run);
   const item = getDb().prepare('SELECT * FROM test_run_items WHERE id = ? AND run_id = ?').get(itemId, runId);
-  if (!item) throw notFound('Test không có trong đợt');
-  if (user.role !== 'QA_LEAD' && item.assignee_id !== user.id) throw forbidden('Chỉ người được giao hoặc QA Lead được ghi kết quả (QĐ5)');
+  if (!item) throw notFound('Ca kiểm thử không có trong đợt');
+  if (user.role !== 'QA_LEAD' && item.assignee_id !== user.id) throw forbidden('Chỉ người được giao hoặc Trưởng nhóm QA được ghi kết quả (QĐ5)');
   return { run, item };
 }
 
@@ -197,7 +209,7 @@ function record(runId, itemId, input, user, extra = {}) {
     )
     .all(item.test_case_id);
   const fix = waiting.find((f) => f.fail_run_id === runId) || waiting[0];
-  if (fix && fix.build !== run.build) warnings.push(`Build của đợt (${run.build}) khác build Developer đã báo sửa (${fix.build}) (QĐ18)`);
+  if (fix && fix.build !== run.build) warnings.push(`Bản dựng của đợt (${run.build}) khác bản dựng mà Lập trình viên đã báo sửa (${fix.build}) (QĐ18)`);
 
   const execId = db.transaction(() => {
     const id = Number(
@@ -225,7 +237,7 @@ function close(runId, { confirm } = {}, userId) {
     .prepare('SELECT COUNT(*) n FROM test_run_items i WHERE i.run_id = ? AND NOT EXISTS (SELECT 1 FROM test_executions e WHERE e.item_id = i.id)')
     .get(runId).n;
   if (notRun && !confirm) {
-    throw conflict(`Còn ${notRun} test chưa chạy; xác nhận để đóng đợt, các test này được tính là chưa chạy (QĐ14)`, { notRun });
+    throw conflict(`Còn ${notRun} ca kiểm thử chưa chạy; xác nhận để đóng đợt, các ca kiểm thử này được tính là chưa chạy (QĐ14)`, { notRun });
   }
   getDb().prepare("UPDATE test_runs SET status = 'CLOSED', closed_by = ?, closed_at = datetime('now','localtime') WHERE id = ?").run(userId, runId);
   return { run: get(runId), notRun };
@@ -266,7 +278,7 @@ function get(id) {
        JOIN projects p ON p.id = r.project_id LEFT JOIN users u ON u.id = r.created_by LEFT JOIN users cu ON cu.id = r.closed_by WHERE r.id = ?`
     )
     .get(id);
-  if (!run) throw notFound('Không tìm thấy Test Run');
+  if (!run) throw notFound('Không tìm thấy đợt kiểm thử');
   const items = getDb()
     .prepare(
       `SELECT i.*, t.code, t.title, t.version current_version, t.status tc_status, t.needs_review, t.steps, t.expected_result, t.precondition,
@@ -283,11 +295,11 @@ function get(id) {
     .all(id)
     .map((i) => {
       const warnings = [];
-      if (i.current_version > i.tc_version) warnings.push('Test đã có phiên bản mới; đợt vẫn chạy phiên bản đã cố định');
-      if (i.needs_review) warnings.push('Requirement đã đổi, test đang Cần xem lại');
-      if (i.story_archived) warnings.push('Requirement đã lưu trữ');
-      if (i.story_check_reason) warnings.push('Requirement đang Cần kiểm tra');
-      if (i.waiting_fix_build && i.waiting_fix_build !== run.build) warnings.push(`Chờ kiểm thử lại trên build ${i.waiting_fix_build}, khác build của đợt`);
+      if (i.current_version > i.tc_version) warnings.push('Ca kiểm thử đã có phiên bản mới; đợt vẫn chạy phiên bản đã cố định');
+      if (i.needs_review) warnings.push('Yêu cầu đã đổi, ca kiểm thử đang Cần xem lại');
+      if (i.story_archived) warnings.push('Yêu cầu đã lưu trữ');
+      if (i.story_check_reason) warnings.push('Yêu cầu đang Cần kiểm tra');
+      if (i.waiting_fix_build && i.waiting_fix_build !== run.build) warnings.push(`Chờ kiểm thử lại trên bản dựng ${i.waiting_fix_build}, khác bản dựng của đợt`);
       return { ...i, steps: JSON.parse(i.steps), needs_review: Boolean(i.needs_review), has_script: Boolean(i.has_script), warnings };
     });
   return { ...run, items, progress: progressOf(id), locked: hasResults(id) };
@@ -303,4 +315,4 @@ function executions(runId) {
     .all(runId);
 }
 
-module.exports = { create, get, list, addTests, removeItem, assign, update, record, recordableItem, close, executions, eligibility, ineligibleReason };
+module.exports = { assignees, create, get, list, addTests, removeItem, assign, update, record, recordableItem, close, executions, eligibility, ineligibleReason };

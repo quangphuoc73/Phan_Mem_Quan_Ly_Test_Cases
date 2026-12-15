@@ -128,5 +128,68 @@ test('UT-34 điều kiện tiên quyết "đã đăng nhập": script đăng nh�
   assert.match(code, /fill\(accounts\.standard\.password\)/);
   assert.doesNotMatch(code, /secret_sauce/);
   assert.deepEqual(staticCheck(code), []);
-  assert.match(buildScriptPrompt({ testCase: tc, baseUrl: 'https://www.saucedemo.com/' }).system, /Điều kiện tiên quyết phải được thực hiện bằng code/);
+  const { system } = buildScriptPrompt({ testCase: tc, baseUrl: 'https://www.saucedemo.com/' });
+  assert.match(system, /Điều kiện tiên quyết chỉ viết thành code \(sau page\.goto, trước bước 1\) phần mà các bước CHƯA làm/);
+  // Script bám đúng các bước của test case đã duyệt: không thêm, không bỏ, không đổi dữ liệu
+  assert.match(system, /Script dựa trên test case ĐÃ ĐƯỢC DUYỆT: làm đúng các bước/);
+  assert.match(system, /không thêm bước, không bỏ bước, không đổi dữ liệu nhập/);
+});
+
+test('UT-36 bước test không bị đánh số hai lần ("1. 1."); prompt yêu cầu bước cụ thể, làm lại được', () => {
+  const { cleanStep } = require('../../src/services/ai/schemas');
+  const parsed = testCaseSchema.parse({
+    title: 'Thêm sản phẩm vào giỏ', steps: ["1. Bấm nút 'Add to cart'", '2) Quan sát giỏ hàng', 'Bước 3: Bấm Remove', 'Nhập giá 2.99 USD'],
+    expected_result: 'Giỏ hàng hiện số 1', priority: 'High', type: 'Positive',
+  });
+  assert.deepEqual(parsed.steps, ["Bấm nút 'Add to cart'", 'Quan sát giỏ hàng', 'Bấm Remove', 'Nhập giá 2.99 USD']);
+  assert.equal(cleanStep('10 sản phẩm đầu tiên hiện ra'), '10 sản phẩm đầu tiên hiện ra');
+  assert.throws(() => testCaseSchema.parse({ title: 'Bước rỗng sau khi bỏ số', steps: ['1. '], expected_result: 'x', priority: 'High', type: 'Positive' }));
+  const { system } = buildTestCasePrompt({ story, maxTestCases: 5 });
+  assert.match(system, /mỗi bước đúng MỘT thao tác/);
+  // Bước đi trọn luồng từ đăng nhập, không bỏ qua bằng "đang ở trang X"; không ghi mật khẩu
+  assert.match(system, /steps đi trọn luồng từ đầu đến cuối: mở trang web, đăng nhập/);
+  assert.match(system, /KHÔNG ghi kiểu "đang ở trang X"/);
+  assert.match(system, /KHÔNG ghi mật khẩu/);
+  assert.match(system, /không giả định dữ liệu đã có sẵn trên giao diện/);
+  assert.match(buildTestCasePrompt({ story: { ...story, base_url: 'https://shop.example.test/' }, maxTestCases: 5 }).user, /Trang web cần test: https:\/\/shop\.example\.test\//);
+  assert.doesNotMatch(buildTestCasePrompt({ story: { ...story, base_url: null }, maxTestCases: 5 }).user, /Trang web cần test/);
+  assert.match(system, /không viết "bất kỳ"/);
+  assert.match(system, /không tự đánh số thứ tự/);
+});
+
+test('UT-38 test gắn AC phải kiểm chứng đúng AC đó; AC có số liệu thì kết quả mong đợi ghi giá trị đã tính sẵn', () => {
+  const { buildImpactPrompt } = require('../../src/services/ai/promptBuilder');
+  const { system } = buildTestCasePrompt({ story, maxTestCases: 5 });
+  assert.match(system, /Test gắn AC nào trong ac_refs thì steps và expected_result phải KIỂM CHỨNG được đúng nội dung AC đó/);
+  assert.match(system, /tự tính sẵn kết quả theo AC và ghi giá trị cụ thể/);
+  const v = { version: 1, title: 't', description: 'd', acs: ['a'] };
+  assert.match(buildImpactPrompt({ before: v, after: { ...v, version: 2 }, tests: [] }).system, /test_case của UPDATE\/MISSING phải KIỂM CHỨNG đúng AC nguồn/);
+  const ac = require('../../src/utils/ac');
+  const tax = (p) => `Trang Overview hiển thị Item total, Tax (${p}% của Item total, làm tròn 2 chữ số) và Total`;
+  assert.equal(ac.closest(tax(10), ['Bấm Finish thì hiển thị "Thank you for your order!"', tax(8)]), tax(8));
+  assert.equal(ac.closest(tax(10), ['Bấm Cancel ở bước nhập thông tin thì quay lại giỏ hàng']), null, 'AC khác hẳn thì không nối');
+});
+
+test('UT-39 kết quả AI tiếng Việt mất dấu bị coi là không hợp lệ (để gọi lại AI); chữ tiếng Anh trên giao diện không bị bắt nhầm', () => {
+  const { unaccentedVi, impactResultSchema } = require('../../src/services/ai/schemas');
+  const { buildImpactPrompt } = require('../../src/services/ai/promptBuilder');
+  assert.equal(unaccentedVi('Test SHOP-7-TC06 khong bi anh huong truc tiep boi su thay doi AC, nen duoc chay lai.'), true);
+  assert.equal(unaccentedVi('Test không bị ảnh hưởng bởi thay đổi AC, nên chạy lại.'), false);
+  assert.equal(unaccentedVi('Thank you for your order!', 'Error: First Name is required'), false);
+  const rerun = (reason) => ({ proposals: [{ type: 'RERUN', test_code: 'X-TC01', source_part: 'TITLE', reason }] });
+  assert.equal(impactResultSchema.safeParse(rerun('Test khong bi anh huong, nen chay lai')).success, false);
+  assert.equal(impactResultSchema.safeParse(rerun('Test không bị ảnh hưởng, nên chạy lại')).success, true);
+  const v = { version: 1, title: 't', description: 'd', acs: ['a'] };
+  assert.match(buildImpactPrompt({ before: v, after: { ...v, version: 2 }, tests: [] }).system, /tiếng Việt CÓ DẤU/);
+  assert.match(buildTestCasePrompt({ story, maxTestCases: 5 }).system, /tiếng Việt CÓ DẤU/);
+});
+
+test('UT-40 kết quả mong đợi lấy theo yêu cầu trên Jira, không theo trang web (web có thể đang sai)', () => {
+  const { buildImpactPrompt } = require('../../src/services/ai/promptBuilder');
+  const { system } = buildTestCasePrompt({ story, maxTestCases: 5 });
+  assert.match(system, /NGUỒN CHUẨN của expected_result là acceptance criteria/);
+  assert.match(system, /thay bằng đúng tên trường như AC ghi/);
+  assert.match(system, /KHÔNG sửa kết quả theo những gì bạn biết hoặc đoán về trang web/);
+  const v = { version: 1, title: 't', description: 'd', acs: ['a'] };
+  assert.match(buildImpactPrompt({ before: v, after: { ...v, version: 2 }, tests: [] }).system, /expected_result trong test_case lấy theo AC trên Jira/);
 });

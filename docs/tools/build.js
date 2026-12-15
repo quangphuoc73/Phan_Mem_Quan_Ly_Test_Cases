@@ -10,7 +10,7 @@ const COVER = require('./cover');
 const BLANK = '..............................';
 
 const DOCS = path.join(__dirname, '..');
-const FILES = fs.readdirSync(DOCS).filter((f) => /^\d\d[a-z]?_.*\.md$/.test(f)).sort();
+const FILES = fs.readdirSync(DOCS).filter((f) => /^BC\d_.*\.md$/.test(f)).sort();
 const anchor = (f) => `ch-${f.split('_')[0]}`;
 
 const renderer = new marked.Renderer();

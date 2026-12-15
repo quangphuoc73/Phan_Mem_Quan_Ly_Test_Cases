@@ -3,7 +3,7 @@ import { state, api, esc, pill, bind, safeSet } from '../core.js';
 import { refreshProjects, currentProject, activeSprint, renderSprintSwitch } from '../main.js';
 
 const STAGES = [
-  ['TODO', 'Cần viết test case', '#94a3b8'],
+  ['TODO', 'Cần viết ca kiểm thử', '#94a3b8'],
   ['IN_REVIEW', 'Đang soạn / chờ duyệt', '#f59e0b'],
   ['TESTING', 'Đang kiểm thử', '#2563eb'],
   ['DONE', 'Hoàn thành (DoD)', '#16a34a'],
@@ -40,7 +40,7 @@ export async function renderSprints(page) {
 
   page.innerHTML = `
     <div class="page-head">
-      <div><h1>Sprint · ${esc(project.name)}</h1><p>Sprint, story point và việc đưa story vào sprint làm trên Jira; hệ thống tự tính trạng thái DoD, velocity, burndown từ kết quả kiểm thử.</p></div>
+      <div><h1>Sprint · ${esc(project.name)}</h1><p>Sprint, điểm ước lượng và việc đưa yêu cầu vào sprint làm trên Jira; hệ thống tự tính trạng thái DoD, tốc độ, biểu đồ burndown từ kết quả kiểm thử.</p></div>
     </div>
     ${sprint ? `
     <div class="card mb">
@@ -51,8 +51,8 @@ export async function renderSprints(page) {
       <div class="grid g4 mt">
         <div><div class="muted small">Mục tiêu sprint</div><b>${esc(sprint.goal || '—')}</b></div>
         <div><div class="muted small">Thời gian</div><b>${fmt(sprint.start_date)} → ${fmt(sprint.end_date)}</b> (${bd.sprint.days} ngày) · ${status(sprint)}${status(sprint) === 'Đang chạy' ? `, còn ${daysLeft} ngày` : ''}</div>
-        <div><div class="muted small">Story point hoàn thành</div><b style="font-size:20px">${bd.sprint.completed_points} / ${bd.sprint.committed_points}</b></div>
-        <div><div class="muted small">User story đạt DoD</div><b style="font-size:20px">${bd.sprint.done_count} / ${bd.sprint.story_count}</b></div>
+        <div><div class="muted small">Điểm ước lượng hoàn thành</div><b style="font-size:20px">${bd.sprint.completed_points} / ${bd.sprint.committed_points}</b></div>
+        <div><div class="muted small">Yêu cầu người dùng đạt DoD</div><b style="font-size:20px">${bd.sprint.done_count} / ${bd.sprint.story_count}</b></div>
       </div>
     </div>
     <div class="grid g4" id="board">
@@ -61,23 +61,23 @@ export async function renderSprints(page) {
         return `<div class="card" style="background:#f8fafc;border-top:3px solid ${color}">
           <h3>${label} <span class="muted small">(${items.length})</span></h3>
           ${items.map((s) => `<a class="card" href="#/stories/${s.id}" style="display:block;margin-top:8px;background:#fff;color:inherit">
-              <div class="row"><b class="mono">${esc(s.code)}</b><span class="spacer"></span>${s.story_points ? `<span class="pill role" title="Story point">${s.story_points} SP</span>` : ''}</div>
+              <div class="row"><b class="mono">${esc(s.code)}</b><span class="spacer"></span>${s.story_points ? `<span class="pill role" title="Điểm ước lượng">${s.story_points} SP</span>` : ''}</div>
               <div style="margin:4px 0">${esc(s.title)}</div>
-              <div class="small muted">${s.tc_total} test case · ${s.approved || 0} đã duyệt · ${s.passed || 0} pass</div>
+              <div class="small muted">${s.tc_total} ca kiểm thử · ${s.approved || 0} đã duyệt · ${s.passed || 0} đạt</div>
             </a>`).join('') || '<p class="muted small">Trống</p>'}
         </div>`;
       }).join('')}
     </div>
     <div class="grid g2 mt">
-      <div class="card"><h3>Burndown chart – ${esc(sprint.name)}</h3><p class="muted small">Story point còn lại theo ngày. Story giảm điểm khi đạt Definition of Done.</p><div class="chart-box"><canvas id="c-burndown"></canvas></div></div>
-      <div class="card"><h3>Velocity các sprint</h3><p class="muted small">Story point cam kết so với hoàn thành – dùng để ước lượng khả năng làm của sprint sau.</p><div class="chart-box"><canvas id="c-velocity"></canvas></div></div>
+      <div class="card"><h3>Biểu đồ burndown – ${esc(sprint.name)}</h3><p class="muted small">Điểm ước lượng còn lại theo ngày. Yêu cầu giảm điểm khi đạt Definition of Done.</p><div class="chart-box"><canvas id="c-burndown"></canvas></div></div>
+      <div class="card"><h3>Tốc độ các sprint</h3><p class="muted small">Điểm ước lượng cam kết so với hoàn thành – dùng để ước lượng khả năng làm của sprint sau.</p><div class="chart-box"><canvas id="c-velocity"></canvas></div></div>
     </div>` : `<div class="alert info">Dự án chưa có sprint nào. Tạo sprint (có ngày bắt đầu, kết thúc) trên Jira rồi đồng bộ lại.</div>`}
     <div class="card mt">
       <h3>Product backlog (${backlog.length})</h3>
-      <p class="muted small">User story chưa thuộc sprint nào trên Jira. Trong buổi Sprint Planning, nhóm kéo story vào sprint trên Jira.</p>
+      <p class="muted small">Yêu cầu người dùng chưa thuộc sprint nào trên Jira. Trong buổi lập kế hoạch sprint, nhóm kéo yêu cầu vào sprint trên Jira.</p>
       <div class="table-wrap"><table>
-        <thead><tr><th>Mã</th><th>Tiêu đề</th><th>Ưu tiên</th><th>Story point</th></tr></thead>
-        <tbody>${backlog.map((s) => `<tr><td><a href="#/stories/${s.id}" class="mono">${esc(s.code)}</a></td><td>${esc(s.title)}</td><td>${pill(s.priority)}</td><td>${s.story_points ?? '—'}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">Backlog trống – mọi story đã được lên kế hoạch</td></tr>'}</tbody>
+        <thead><tr><th>Mã</th><th>Tiêu đề</th><th>Ưu tiên</th><th>Điểm ước lượng</th></tr></thead>
+        <tbody>${backlog.map((s) => `<tr><td><a href="#/stories/${s.id}" class="mono">${esc(s.code)}</a></td><td>${esc(s.title)}</td><td>${pill(s.priority)}</td><td>${s.story_points ?? '—'}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">Backlog trống – mọi yêu cầu đã được lên kế hoạch</td></tr>'}</tbody>
       </table></div>
     </div>`;
 
@@ -99,7 +99,7 @@ export async function renderSprints(page) {
         { label: 'Thực tế', data: bd.points.map((p) => p.remaining), borderColor: '#2563eb', backgroundColor: '#2563eb', stepped: true, pointRadius: 3 },
       ],
     },
-    options: { maintainAspectRatio: false, plugins: { legend: { position: 'bottom' } }, scales: { y: { beginAtZero: true, ticks: { precision: 0 }, title: { display: true, text: 'Story point còn lại' } } } },
+    options: { maintainAspectRatio: false, plugins: { legend: { position: 'bottom' } }, scales: { y: { beginAtZero: true, ticks: { precision: 0 }, title: { display: true, text: 'Điểm ước lượng còn lại' } } } },
   }));
   charts.push(new Chart(document.getElementById('c-velocity'), {
     type: 'bar',

@@ -19,12 +19,12 @@ const testsOf = (storyId) =>
 
 // Phạm vi thay đổi: từ phiên bản cuối đã có bộ regression được xác nhận (mặc định phiên bản liền trước) tới phiên bản hiện tại
 function changeRange(story) {
-  if (story.current_version < 2) throw conflict('Requirement chưa có thay đổi nào (mới có 1 phiên bản)');
+  if (story.current_version < 2) throw conflict('Yêu cầu chưa có thay đổi nào (mới có 1 phiên bản)');
   const last = getDb()
     .prepare("SELECT MAX(to_version) v FROM regression_sets WHERE story_id = ? AND status = 'CONFIRMED'")
     .get(story.id).v;
   const from = last || story.current_version - 1;
-  if (from >= story.current_version) throw conflict('Thay đổi hiện tại của requirement đã có bộ regression được xác nhận');
+  if (from >= story.current_version) throw conflict('Thay đổi hiện tại của yêu cầu đã có bộ hồi quy được xác nhận');
   return { from, to: story.current_version };
 }
 
@@ -38,11 +38,17 @@ async function create(storyId, userId, { skipAi = false } = {}) {
   const after = stories.version(storyId, to);
   const d = ac.diff(before.acceptance_criteria, after.acceptance_criteria);
   const changedAcs = [...d.added, ...d.removed];
-  const contentChanged = before.title !== after.title || before.description !== after.description;
+  // Tiêu đề/mô tả đổi: chỉ test QA Lead đã gắn cờ khi xét cờ cấp requirement (hoặc test đang có cờ tiêu đề/mô tả) là bắt buộc,
+  // không còn mặc định cả requirement
+  const contentTests = new Set([
+    ...getDb().prepare("SELECT test_ids FROM content_reviews WHERE story_id = ? AND decision = 'FLAG' AND to_version > ? AND to_version <= ?")
+      .all(storyId, from, to).flatMap((r) => JSON.parse(r.test_ids)),
+    ...getDb().prepare("SELECT id FROM test_cases WHERE story_id = ? AND needs_review = 1 AND review_reason = 'CONTENT_CHANGED'").all(storyId).map((r) => r.id),
+  ]);
   const all = testsOf(storyId);
   const mandatory = all
     .map((t) => ({ ...t, changed_acs: t.acs.filter((a) => changedAcs.includes(a)) }))
-    .filter((t) => contentChanged || t.changed_acs.length);
+    .filter((t) => contentTests.has(t.id) || t.changed_acs.length);
   const candidates = getDb()
     .prepare(
       `SELECT t.id, t.code, t.title, t.priority, t.type FROM test_cases t JOIN user_stories s ON s.id = t.story_id
@@ -68,7 +74,7 @@ async function create(storyId, userId, { skipAi = false } = {}) {
     );
     for (const t of mandatory) {
       const r = rankOf.get(t.code);
-      const reason = r?.reason || (t.changed_acs.length ? `Liên kết với AC đã đổi: ${t.changed_acs[0]}` : 'Tiêu đề hoặc mô tả requirement đã đổi');
+      const reason = r?.reason || (t.changed_acs.length ? `Liên kết với tiêu chí đã đổi: ${t.changed_acs[0]}` : 'Tiêu đề hoặc mô tả yêu cầu đã đổi');
       ins.run(setId, t.id, r?.priority || (t.changed_acs.length ? 'HIGH' : 'MEDIUM'), reason, 'LINKED', 1);
     }
     for (const s of ranked.suggestions || []) {
@@ -88,7 +94,7 @@ function get(id) {
        LEFT JOIN users cu ON cu.id = r.confirmed_by WHERE r.id = ?`
     )
     .get(id);
-  if (!set) throw notFound('Không tìm thấy bộ regression');
+  if (!set) throw notFound('Không tìm thấy bộ hồi quy');
   const items = getDb()
     .prepare(
       `SELECT i.*, t.code, t.title, t.status, t.priority tc_priority, EXISTS (SELECT 1 FROM automation_scripts sc WHERE sc.test_case_id = t.id) has_script FROM regression_items i JOIN test_cases t ON t.id = i.test_case_id
@@ -97,8 +103,12 @@ function get(id) {
     .all(id);
   const elig = new Map(runs.eligibility(items.map((i) => i.test_case_id)).map((e) => [e.id, e.reason]));
   const withReason = items.map((i) => ({ ...i, mandatory: Boolean(i.mandatory), removed: Boolean(i.removed), blocked_reason: elig.get(i.test_case_id) }));
+  const story = getDb().prepare('SELECT content_review, content_from, current_version FROM user_stories WHERE id = ?').get(set.story_id);
   return {
     ...set,
+    // Cờ cấp requirement chưa xét: chưa biết test nào bị ảnh hưởng bởi lần đổi tiêu đề/mô tả nên chưa xác nhận được
+    content_pending: set.status === 'DRAFT' && story.content_review
+      ? `${set.story_code} đổi tiêu đề/mô tả (v${story.content_from} → v${story.current_version}) chưa được xét ảnh hưởng tới ca kiểm thử` : null,
     items: withReason,
     blocked: withReason.filter((i) => !i.removed && i.blocked_reason), // test chưa đủ điều kiện chạy, liệt kê riêng
   };
@@ -126,20 +136,20 @@ const itemsSchema = z.object({
 // QĐ17: QA Lead được thêm, bớt; bỏ test thuộc phần bắt buộc phải ghi lý do [2.2]
 function updateItems(id, input) {
   const set = get(id);
-  if (set.status !== 'DRAFT') throw conflict('Bộ regression đã được xác nhận');
+  if (set.status !== 'DRAFT') throw conflict('Bộ hồi quy đã được xác nhận');
   const d = itemsSchema.parse(input);
   const db = getDb();
   db.transaction(() => {
     for (const tcId of d.add) {
       const tc = db.prepare('SELECT t.code, s.project_id FROM test_cases t JOIN user_stories s ON s.id = t.story_id WHERE t.id = ?').get(tcId);
-      if (!tc) throw notFound(`Không tìm thấy test case ${tcId}`);
-      if (tc.project_id !== set.project_id) throw badRequest(`${tc.code} không cùng dự án với requirement`);
-      db.prepare("INSERT OR IGNORE INTO regression_items (set_id, test_case_id, priority, reason, origin) VALUES (?, ?, 'MEDIUM', 'QA Lead thêm', 'MANUAL')").run(id, tcId);
+      if (!tc) throw notFound(`Không tìm thấy ca kiểm thử ${tcId}`);
+      if (tc.project_id !== set.project_id) throw badRequest(`${tc.code} không cùng dự án với yêu cầu`);
+      db.prepare("INSERT OR IGNORE INTO regression_items (set_id, test_case_id, priority, reason, origin) VALUES (?, ?, 'MEDIUM', 'Trưởng nhóm QA thêm', 'MANUAL')").run(id, tcId);
       db.prepare('UPDATE regression_items SET removed = 0, remove_reason = NULL WHERE set_id = ? AND test_case_id = ?').run(id, tcId);
     }
     for (const r of d.remove) {
       const item = set.items.find((i) => i.test_case_id === r.test_case_id);
-      if (!item) throw notFound('Test không có trong bộ regression');
+      if (!item) throw notFound('Ca kiểm thử không có trong bộ hồi quy');
       if (item.mandatory && !r.reason) throw badRequest(`Bỏ ${item.code} (liên kết với phần đã đổi) bắt buộc ghi lý do (QĐ17)`);
       db.prepare('UPDATE regression_items SET removed = 1, remove_reason = ? WHERE set_id = ? AND test_case_id = ?').run(r.reason || null, id, r.test_case_id);
     }
@@ -151,16 +161,17 @@ function updateItems(id, input) {
 // QĐ17: xác nhận khi không còn test bị chặn → tạo Test Run loại Regression theo YC14
 function confirm(id, input, userId) {
   const set = get(id);
-  if (set.status !== 'DRAFT') throw conflict('Bộ regression đã được xác nhận');
+  if (set.status !== 'DRAFT') throw conflict('Bộ hồi quy đã được xác nhận');
+  if (set.content_pending) throw conflict(`${set.content_pending}. Mở yêu cầu, chọn Không ảnh hưởng ca kiểm thử hoặc gắn cờ ca kiểm thử liên quan trước khi xác nhận.`);
   if (set.blocked.length) {
-    throw conflict(`Còn ${set.blocked.length} test chưa đủ điều kiện chạy; xử lý hoặc bỏ khỏi bộ trước khi xác nhận (QĐ17): `
+    throw conflict(`Còn ${set.blocked.length} ca kiểm thử chưa đủ điều kiện chạy; xử lý hoặc bỏ khỏi bộ trước khi xác nhận (QĐ17): `
       + set.blocked.map((b) => `${b.code} – ${b.blocked_reason}`).join('; '));
   }
   const ids = set.items.filter((i) => !i.removed).map((i) => i.test_case_id);
-  if (!ids.length) throw badRequest('Bộ regression không còn test nào');
+  if (!ids.length) throw badRequest('Bộ hồi quy không còn ca kiểm thử nào');
   const d = z.object({
     name: z.string().trim().min(3).max(200).optional(),
-    build: z.string().trim().min(1, 'Phải nhập build đang kiểm thử').max(50),
+    build: z.string().trim().min(1, 'Phải nhập bản dựng đang kiểm thử').max(50),
     environment: z.string().trim().min(1, 'Phải nhập môi trường kiểm thử').max(100),
     assignee_id: z.coerce.number().int().positive().nullable().optional(),
     due_date: z.string().nullable().optional(),
@@ -180,7 +191,8 @@ function confirm(id, input, userId) {
 
 // QĐ16: chấp nhận đề xuất "Nên chạy lại" → thêm test vào bộ regression của cùng thay đổi (chưa có bộ thì tạo bộ)
 async function addFromProposal(p, userId) {
-  const set = await create(p.story_id, userId, { skipAi: true });
+  // Chưa có bộ thì tạo bộ đầy đủ (gồm AI xếp ưu tiên), như khi bấm Tạo bộ regression
+  const set = await create(p.story_id, userId);
   getDb()
     .prepare(
       `INSERT INTO regression_items (set_id, test_case_id, priority, reason, origin) VALUES (?, ?, 'MEDIUM', ?, 'PROPOSAL')

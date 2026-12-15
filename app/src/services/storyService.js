@@ -63,7 +63,7 @@ function get(id) {
        LEFT JOIN users ku ON ku.id = s.check_kept_by WHERE s.id = ?`
     )
     .get(id);
-  if (!s) throw notFound('Không tìm thấy requirement');
+  if (!s) throw notFound('Không tìm thấy yêu cầu');
   return decorate(s);
 }
 
@@ -78,7 +78,7 @@ function versions(id) {
 
 function version(id, v) {
   const row = getDb().prepare('SELECT * FROM requirement_versions WHERE story_id = ? AND version = ?').get(id, v);
-  if (!row) throw notFound(`Requirement không có phiên bản ${v}`);
+  if (!row) throw notFound(`Yêu cầu không có phiên bản ${v}`);
   return { ...row, acs: ac.parse(row.acceptance_criteria) };
 }
 
@@ -88,14 +88,16 @@ function version(id, v) {
 // Trả về null nếu nội dung không đổi (không tạo phiên bản).
 function applyContentChange(story, next, source, jiraUpdatedAt) {
   const db = getDb();
+  // Tiêu đề/mô tả chỉ khác khoảng trắng, dấu câu, hoa/thường: vẫn lưu phiên bản mới nhưng không coi là đổi nội dung
   const titleChanged = story.title !== next.title;
   const descChanged = story.description !== next.description;
+  const contentChanged = !ac.sameText(story.title, next.title) || !ac.sameText(story.description, next.description);
   const d = ac.diff(story.acceptance_criteria, next.acceptance_criteria);
   const acChanged = d.added.length > 0 || d.removed.length > 0;
   if (!titleChanged && !descChanged && !acChanged) return null;
 
   const version = story.current_version + 1;
-  const changes = { title: titleChanged, description: descChanged, ac_added: d.added, ac_removed: d.removed };
+  const changes = { title: titleChanged, description: descChanged, minor: (titleChanged || descChanged) && !contentChanged, ac_added: d.added, ac_removed: d.removed };
   db.prepare(
     `INSERT INTO requirement_versions (story_id, version, title, description, acceptance_criteria, jira_updated_at, changes, source)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
@@ -117,11 +119,11 @@ function applyContentChange(story, next, source, jiraUpdatedAt) {
     );
     d.removed.forEach((text) => mark.run(reason, story.id, text));
   }
-  if (titleChanged || descChanged) {
-    db.prepare(
-      `UPDATE test_cases SET review_reason = CASE WHEN needs_review = 1 THEN review_reason ELSE 'CONTENT_CHANGED' END, needs_review = 1
-       WHERE story_id = ?`
-    ).run(story.id);
+  // Tiêu đề/mô tả đổi thật: KHÔNG gắn cờ mọi test, chỉ gắn một cờ cho cả requirement. QA Lead xét một lần:
+  // không ảnh hưởng test, hoặc chọn test cần gắn cờ (reviewContent). Giữ mốc phiên bản của lần đổi đầu tiên chưa xét
+  if (contentChanged) {
+    db.prepare('UPDATE user_stories SET content_review = 1, content_from = CASE WHEN content_review = 1 THEN content_from ELSE ? END WHERE id = ?')
+      .run(story.current_version, story.id);
   }
   return { version, changes, flagged: countFlagged() - before };
 }
@@ -129,7 +131,7 @@ function applyContentChange(story, next, source, jiraUpdatedAt) {
 // YC8 – QĐ8 [1.4] [D2]: QA Lead/Admin xử lý requirement Cần kiểm tra
 function checkDecision(id, decision, userId) {
   const s = get(id);
-  if (!s.check_reason) throw conflict('Requirement không ở trạng thái Cần kiểm tra');
+  if (!s.check_reason) throw conflict('Yêu cầu không ở trạng thái Cần kiểm tra');
   if (decision === 'ARCHIVE') {
     getDb()
       .prepare(`UPDATE user_stories SET archived = 1, check_reason = NULL, check_kept_by = NULL, check_kept_at = NULL,
@@ -144,11 +146,11 @@ function checkDecision(id, decision, userId) {
 
 // QĐ2: AI chỉ sinh test khi requirement còn hiệu lực và đủ MIN_AC_PER_STORY AC
 function assertReady(story) {
-  if (story.archived) throw conflict('Requirement đã lưu trữ, chỉ còn để xem (QĐ8)');
-  if (story.check_reason) throw conflict('Requirement đang Cần kiểm tra, chưa sinh được test (QĐ8)');
+  if (story.archived) throw conflict('Yêu cầu đã lưu trữ, chỉ còn để xem (QĐ8)');
+  if (story.check_reason) throw conflict('Yêu cầu đang Cần kiểm tra, chưa sinh được ca kiểm thử (QĐ8)');
   const minAc = params.get('MIN_AC_PER_STORY');
   if (story.acs.length < minAc) {
-    throw badRequest(`Requirement chưa có đủ ${minAc} AC – PO/BA bổ sung mục "Acceptance criteria" trong Description trên Jira (QĐ1)`);
+    throw badRequest(`Yêu cầu chưa có đủ ${minAc} tiêu chí – PO/BA bổ sung mục "Tiêu chí chấp nhận" (hoặc "Acceptance criteria") trong trường Description trên Jira (QĐ1)`);
   }
 }
 

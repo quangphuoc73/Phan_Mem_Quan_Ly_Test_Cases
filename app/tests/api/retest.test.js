@@ -100,7 +100,7 @@ test('IT-84 QĐ18 [3.2]: build của đợt khác build Developer đã báo thì
   await (await as('dev')).post(`/api/executions/${fail.id}/fix`).send({ build: '2.5.1' });
   const res = await tester.post(`/api/runs/${run.id}/items/${item.id}/executions`).send({ result: 'PASS' });
   assert.equal(res.status, 201);
-  assert.match(res.body.warnings[0], /khác build Developer đã báo sửa/);
+  assert.match(res.body.warnings[0], /khác bản dựng mà Lập trình viên đã báo sửa/);
 });
 
 test('IT-85 QĐ18 [3.1]: lần Fail của cùng test ở các đợt khác nhau được theo dõi riêng', async () => {

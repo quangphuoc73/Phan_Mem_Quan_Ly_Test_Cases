@@ -1,4 +1,4 @@
-// EXT-01 → EXT-11: phần ngoài MVP (phụ lục đặc tả) – YC20 sprint (QĐ20), YC19 script Playwright (QĐ19).
+// EXT-01 → EXT-14: phần ngoài MVP (phụ lục đặc tả) – YC20 sprint (QĐ20), YC19 script Playwright (QĐ19).
 // Hai phần này giữ code nhưng ẩn bằng cờ; file test tự bật cờ trước khi nạp ứng dụng [A3].
 process.env.SPRINT_ENABLED = 'true';
 process.env.SCRIPT_ENABLED = 'true';
@@ -138,4 +138,35 @@ test('EXT-13 YC19: Chạy thử script không ghi kết quả; chưa có script 
   const list = (await qa.get('/api/testcases?project_id=2')).body;
   assert.equal(list.find((t) => t.id === tc1).has_script, 1);
   assert.equal(list.find((t) => t.id === tc2).has_script, 0);
+});
+
+test('EXT-14 YC19: script dựa trên các bước của test case đã duyệt – test sửa sau khi sinh script thì script cũ không được chạy, phải duyệt lại và sinh lại', async () => {
+  const qa = await as('qalead');
+  const tc = getDb().prepare("SELECT id FROM test_cases WHERE code = 'SAUCE-1-TC01'").get().id;
+  const gen = (await qa.post(`/api/testcases/${tc}/script/generate`)).body;
+  const v1 = (await qa.get(`/api/testcases/${tc}`)).body;
+  assert.deepEqual([gen.tc_version, gen.stale], [v1.version, false]);
+
+  // Sửa bước test → phiên bản mới, về Nháp: script cũ bị đánh dấu cũ và bị chặn chạy thử
+  await qa.put(`/api/testcases/${tc}`).send({ ...v1, steps: [...v1.steps, 'Quan sát lại trang'], change_note: 'Thêm bước' });
+  let s = (await qa.get(`/api/testcases/${tc}/script`)).body;
+  assert.equal(s.stale, true);
+  assert.match(s.stale_reason, /chưa duyệt/);
+  const tryDraft = await qa.post(`/api/testcases/${tc}/script/try`);
+  assert.equal(tryDraft.status, 409);
+  assert.equal((await qa.post(`/api/testcases/${tc}/script/generate`)).status, 409); // chưa duyệt thì chưa sinh được
+
+  // Duyệt lại: script vẫn theo bước cũ nên vẫn bị chặn cho tới khi sinh lại
+  await qa.post('/api/testcases/submit').send({ ids: [tc] });
+  await qa.post(`/api/testcases/${tc}/review`).send({ decision: 'APPROVED' });
+  s = (await qa.get(`/api/testcases/${tc}/script`)).body;
+  assert.equal(s.stale, true);
+  assert.match(s.stale_reason, new RegExp(`v${v1.version}.*v${v1.version + 1}`));
+  assert.equal((await qa.post(`/api/testcases/${tc}/script/try`)).status, 409);
+
+  // Sửa tay mã script không làm script khớp lại; sinh lại thì khớp bản đã duyệt mới
+  assert.equal((await qa.put(`/api/testcases/${tc}/script`).send({ code: s.code })).body.stale, true);
+  const again = (await qa.post(`/api/testcases/${tc}/script/generate`)).body;
+  assert.deepEqual([again.tc_version, again.stale], [v1.version + 1, false]);
+  assert.equal((await qa.post(`/api/testcases/${tc}/script/try`)).status, 503); // hết bị chặn, dừng vì worker tắt trong test
 });

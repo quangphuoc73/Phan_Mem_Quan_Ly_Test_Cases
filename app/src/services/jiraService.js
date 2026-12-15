@@ -15,7 +15,8 @@ const { AppError, badRequest, notFound, conflict } = require('../utils/errors');
 
 const KEY_REGEX = /^[A-Z][A-Z0-9]{1,9}$/; // QĐ12: mã dự án 2–10 ký tự in hoa/số, bắt đầu bằng chữ
 const STORY_POINTS = [1, 2, 3, 5, 8, 13];
-const AC_HEADING = /^(acceptance criteria|tiêu chí nghiệm thu)\s*:?\s*$/i; // QĐ1: nhãn cố định
+// QĐ1: nhãn mở đầu phần tiêu chí, nhận cả tiếng Anh và tiếng Việt (VD "Acceptance criteria", "Tiêu chuẩn chấp nhận", "Tiêu chí chấp nhận (AC):")
+const AC_HEADING = /^#*\s*(?:acceptance criteria|tiêu (?:chí|chuẩn) (?:chấp nhận|nghiệm thu))\s*(?:\(ac\))?\s*:?\s*$/iu;
 
 // ---------------------------------------------------------------------------
 // Jira giả lập: cùng dạng dữ liệu với Jira Cloud REST API (description theo Atlassian Document Format)
@@ -102,9 +103,9 @@ const mockFind = (idOrKey) => {
 // Giả lập PO/BA sửa issue trên Jira (chỉ chế độ giả lập): dùng cho demo và kiểm thử tự động.
 // changes: { summary, description, criteria[], priority, issuetype, key, deleted }
 function mockEditIssue(key, changes = {}) {
-  if (!isMock()) throw badRequest('Chỉ sửa được issue trên Jira giả lập');
+  if (!isMock()) throw badRequest('Chỉ sửa được mục Jira trên Jira giả lập');
   const found = mockFind(key);
-  if (!found) throw notFound(`Jira giả lập không có issue ${key}`);
+  if (!found) throw notFound(`Jira giả lập không có mục ${key}`);
   const { project, issue } = found;
   if (changes.deleted) {
     project.issues.splice(project.issues.indexOf(issue), 1);
@@ -288,10 +289,10 @@ function adfLines(node, out = [], prefix = '') {
   return out;
 }
 
-// QĐ1: trong Description, phần trước nhãn "Acceptance criteria" là mô tả, mỗi dòng sau là một AC
+// QĐ1: trong Description, phần trước nhãn tiêu chí ("Acceptance criteria" hoặc "Tiêu chí/Tiêu chuẩn chấp nhận") là mô tả, mỗi dòng sau là một AC
 function splitDescription(descriptionAdf) {
   const lines = adfLines(descriptionAdf);
-  const idx = lines.findIndex((l) => AC_HEADING.test(l.replace(/\*/g, '').trim()));
+  const idx = lines.findIndex((l) => AC_HEADING.test(l.normalize('NFC').replace(/\*/g, '').trim()));
   const before = idx < 0 ? lines : lines.slice(0, idx);
   const after = idx < 0 ? [] : lines.slice(idx + 1);
   return { description: before.join('\n').trim(), criteria: ac.parse(after.join('\n')).join('\n') };
@@ -385,12 +386,12 @@ function saveStories(projectId, issues, missing, sprintMap, userId, source, warn
     let old = db.prepare('SELECT * FROM user_stories WHERE jira_issue_id = ?').get(i.id)
       || db.prepare('SELECT * FROM user_stories WHERE code = ? AND jira_issue_id IS NULL').get(i.key);
     if (old && old.project_id !== projectId) {
-      warnings.push(`${i.key}: issue đã thuộc dự án khác trong hệ thống, bỏ qua`);
+      warnings.push(`${i.key}: mục Jira đã thuộc dự án khác trong hệ thống, bỏ qua`);
       continue;
     }
     if (!old) {
       if (db.prepare('SELECT 1 FROM user_stories WHERE code = ?').get(i.key)) {
-        warnings.push(`${i.key}: mã đã được dùng cho requirement khác, bỏ qua`);
+        warnings.push(`${i.key}: mã đã được dùng cho yêu cầu khác, bỏ qua`);
         continue;
       }
       const id = Number(db.prepare(
@@ -412,8 +413,12 @@ function saveStories(projectId, issues, missing, sprintMap, userId, source, warn
       r.restored += 1;
     }
     db.prepare("UPDATE user_stories SET jira_issue_id = ?, synced_at = datetime('now','localtime') WHERE id = ?").run(i.id, old.id);
-    // [1.2] chỉ ghi khi thời điểm cập nhật trên Jira mới hơn bản đã lưu
-    if (old.jira_updated_at && d.updated && d.updated <= old.jira_updated_at) {
+    // [1.2] chỉ ghi khi thời điểm cập nhật trên Jira mới hơn bản đã lưu. Cùng thời điểm (cùng bản Jira) nhưng nội dung đọc ra
+    // khác bản đã lưu – VD app vừa nhận thêm nhãn "Tiêu chuẩn chấp nhận" – thì vẫn ghi, vì đây không phải bản cũ đến sau
+    const sameJiraVersion = old.jira_updated_at && d.updated === old.jira_updated_at;
+    const readDifferently = old.title !== d.title || (old.description || '') !== d.description
+      || (old.acceptance_criteria || '') !== d.acceptance_criteria;
+    if (old.jira_updated_at && d.updated && d.updated <= old.jira_updated_at && !(sameJiraVersion && readDifferently)) {
       r.skippedOlder += 1;
       continue;
     }

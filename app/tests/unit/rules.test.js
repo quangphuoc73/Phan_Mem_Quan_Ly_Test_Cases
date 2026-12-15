@@ -29,13 +29,14 @@ test('UT-26 QĐ2: test do AI sinh bắt buộc có ac_refs (ít nhất 1 AC)', (
   assert.equal(S.aiTestCaseSchema.safeParse(base).success, false);
 });
 
-test('UT-27 QĐ15 [R2]: schema đề xuất – Cần sửa/Nên chạy lại phải có test; Cần sửa/Còn thiếu phải có nội dung test; nguồn AC phải ghi rõ AC', () => {
+test('UT-27 QĐ15 [R2]: schema đề xuất – Cần sửa/Nên chạy lại phải có test; Cần sửa/Còn thiếu phải có nội dung test; nguồn AC phải ghi rõ AC hoặc chỉ ra test', () => {
   const tc = { title: 'Kiểm tra abc', steps: ['a'], expected_result: 'ok', priority: 'High', type: 'Positive' };
   const ok = (p) => S.impactResultSchema.safeParse({ proposals: [p] }).success;
   assert.equal(ok({ type: 'UPDATE', test_code: 'X-TC01', source_part: 'AC', source_ac: 'A', reason: 'AC đã đổi', test_case: tc }), true);
   assert.equal(ok({ type: 'UPDATE', source_part: 'AC', source_ac: 'A', reason: 'AC đã đổi', test_case: tc }), false);
   assert.equal(ok({ type: 'MISSING', source_part: 'AC', source_ac: 'A', reason: 'AC mới chưa có test' }), false);
-  assert.equal(ok({ type: 'RERUN', test_code: 'X-TC01', source_part: 'AC', reason: 'Nên chạy lại' }), false);
+  assert.equal(ok({ type: 'CLARIFY', source_part: 'AC', reason: 'AC mơ hồ, hỏi PO' }), false); // nguồn AC mà không chỉ ra AC hay test
+  assert.equal(ok({ type: 'CLARIFY', test_code: 'X-TC01', source_part: 'AC', reason: 'AC của test đã bị bỏ' }), true); // hệ thống điền AC cũ của test (IT-87)
   assert.equal(ok({ type: 'RERUN', test_code: 'X-TC01', source_part: 'DESCRIPTION', reason: 'Mô tả đã đổi' }), true);
   assert.equal(ok({ type: 'CLARIFY', source_part: 'TITLE', reason: 'Tiêu đề mơ hồ' }), true);
   assert.equal(ok({ type: 'CLARIFY', source_part: 'TITLE', reason: 'x' }), false); // lý do quá ngắn
@@ -73,6 +74,15 @@ test('UT-30 QĐ15: prompt phân tích ảnh hưởng bọc dữ liệu trong th�
   assert.match(p.user, /X-TC01 \(liên kết phiên bản 1\)/);
 });
 
+test('UT-37 QĐ15: prompt chỉ rõ AC của từng test đã bị bỏ/sửa và bắt buộc đề xuất cho test đó', () => {
+  const v = (version, acs) => ({ version, title: 'T', description: 'D', acs });
+  const t = (code, acs) => ({ code, title: 'T', steps: ['s'], expected_result: 'e', req_version: 1, acs, since: { removed: ['B cũ'], added: ['B mới'], content: false } });
+  const p = buildImpactPrompt({ before: v(1, ['A', 'B cũ']), after: v(2, ['A', 'B mới']), tests: [t('X-TC01', ['A']), t('X-TC02', ['B cũ'])] });
+  assert.match(p.system, /bắt buộc phải có đề xuất/);
+  assert.match(p.user, /X-TC01[\s\S]*AC của test này đã bị bỏ\/sửa: không\n- X-TC02/);
+  assert.match(p.user, /X-TC02[\s\S]*AC của test này đã bị bỏ\/sửa: B cũ\n<\/tests>$/);
+});
+
 test('UT-31 QĐ8 [1.2]: thời điểm cập nhật Jira dạng +0700 đổi về ISO UTC để so sánh được', () => {
   assert.equal(jira.toIso('2026-11-10T10:00:00.000+0700'), '2026-11-10T03:00:00.000Z');
   assert.equal(jira.toIso('2026-11-10T03:00:00.000Z'), '2026-11-10T03:00:00.000Z');
@@ -86,6 +96,19 @@ test('UT-32 QĐ1: tách Description theo nhãn "Acceptance criteria"; AC đượ
   assert.equal(r.criteria, 'Mượn tối đa 5 cuốn\nQuá hạn thì bị khóa');
   assert.equal(jira.splitDescription('Chỉ có mô tả').criteria, '');
   assert.deepEqual(['Highest', 'High', 'Medium', 'Low', 'Lowest', undefined].map(jira.mapPriority), ['High', 'High', 'Medium', 'Low', 'Low', 'Medium']);
+});
+
+test('UT-36 QĐ1: nhận nhãn tiếng Việt "Tiêu chuẩn chấp nhận", "Tiêu chí chấp nhận (AC):", "Tiêu chí nghiệm thu"', () => {
+  const body = '\n- Bắt buộc nhập First Name\n- Bấm Finish thì hiện "Thank you for your order!"';
+  const want = 'Bắt buộc nhập First Name\nBấm Finish thì hiện "Thank you for your order!"';
+  for (const heading of ['Tiêu chuẩn chấp nhận', 'TIÊU CHUẨN CHẤP NHẬN:', 'Tiêu chí chấp nhận (AC):', '## Tiêu chí nghiệm thu',
+    'Tiêu chuẩn chấp nhận'.normalize('NFD')]) {
+    const r = jira.splitDescription(`Là khách hàng, tôi muốn thanh toán.\n${heading}${body}`);
+    assert.equal(r.description, 'Là khách hàng, tôi muốn thanh toán.', heading);
+    assert.equal(r.criteria, want, heading);
+  }
+  // Câu trong mô tả có chứa cụm từ nhưng không đứng riêng một dòng thì không phải nhãn
+  assert.equal(jira.splitDescription('Đọc kỹ tiêu chuẩn chấp nhận của PO\n- dòng 1').criteria, '');
 });
 
 test('UT-33 BM1: trạng thái đồng bộ suy ra từ dữ liệu – Đã lưu trữ, Cần kiểm tra, Thiếu AC, Bình thường', () => {

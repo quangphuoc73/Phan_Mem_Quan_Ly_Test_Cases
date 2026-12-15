@@ -1,4 +1,4 @@
-// IT-65 → IT-77: YC15 AI phân tích ảnh hưởng, YC16 rà soát và áp dụng đề xuất, YC17 AI đề xuất bộ regression (QĐ15, QĐ16, QĐ17)
+// IT-65 → IT-77, IT-87 → IT-94: YC15 AI phân tích ảnh hưởng, YC16 rà soát và áp dụng đề xuất, YC17 AI đề xuất bộ regression (QĐ15, QĐ16, QĐ17)
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { as, createStory, approvedTest, changeRequirement, getDb, UID } = require('../helpers');
@@ -143,8 +143,8 @@ test('IT-71 QĐ16: Cần làm rõ chỉ ghi nhận; Nên chạy lại thêm test
   const items = getDb().prepare('SELECT * FROM regression_items WHERE set_id = ? AND test_case_id = ?').all(set.id, B.t4.id);
   assert.equal(items.length, 1, 'không thêm trùng test đã có trong bộ');
   assert.equal(items[0].removed, 0);
-  // Tiêu đề đổi nên mọi test đã nằm sẵn trong bộ với nguồn Liên kết [R3]
-  assert.equal(items[0].origin, 'LINKED');
+  // Tiêu đề đổi không còn kéo mọi test vào bộ (cờ cấp requirement): test được thêm từ đề xuất
+  assert.equal(items[0].origin, 'PROPOSAL');
 });
 
 test('IT-72 QĐ16: requirement đổi sau khi phân tích thì đề xuất chuyển Lỗi thời và không áp dụng được', async () => {
@@ -164,7 +164,9 @@ test('IT-73 QĐ15 [R5]: mọi test đã được xem lại theo phiên bản hi�
   const t = approvedTest(c);
   changeRequirement(c, { title: 'Gửi yêu cầu bồi thường có đính kèm' });
   assert.equal((await analyze(c)).status, 200);
-  await tester.post('/api/testcases/recheck').send({ ids: [t.id], reason: 'Đổi tiêu đề không ảnh hưởng' });
+  // Tiêu đề đổi chỉ gắn cờ cấp requirement; xét Không ảnh hưởng test thì test được nâng mốc lên phiên bản hiện tại
+  assert.equal((await tester.post(`/api/stories/${c.id}/content-review`).send({ decision: 'NO_IMPACT', note: 'Đổi tiêu đề không ảnh hưởng' })).status, 200);
+  assert.equal(getDb().prepare('SELECT req_version FROM test_cases WHERE id = ?').get(t.id).req_version, 2);
   const res = await analyze(c);
   assert.equal(res.status, 409);
   assert.match(res.body.error, /đã được xem lại/);
@@ -216,14 +218,28 @@ test('IT-75 QĐ17 [2.2]: bỏ test bắt buộc phải ghi lý do; QA Lead thêm
   assert.equal((await qa.post('/api/regressions').send({ story_id: R.story.id })).status, 409);
 });
 
-test('IT-76 QĐ17 [R3]: chỉ tiêu đề hoặc mô tả đổi thì bộ regression gồm mọi test của requirement', async () => {
+test('IT-76 QĐ17 [R3]: tiêu đề/mô tả đổi – chỉ test được gắn cờ khi xét cờ cấp requirement là bắt buộc; chưa xét thì chưa xác nhận được bộ', async () => {
   const qa = await as('qalead');
+  const desc = 'Là chủ thú cưng, tôi muốn gửi yêu cầu bồi thường qua ứng dụng di động.';
+  // Chưa xét cờ cấp requirement: bộ không có test bắt buộc nào và bị chặn xác nhận
+  const p = createStory();
+  approvedTest(p, { acs: [p.acs[0]] });
+  changeRequirement(p, { description: desc });
+  const pending = (await qa.post('/api/regressions').send({ story_id: p.id })).body;
+  assert.match(pending.content_pending, /chưa được xét/);
+  assert.equal(pending.items.filter((i) => i.mandatory).length, 0);
+  const res = await qa.post(`/api/regressions/${pending.id}/confirm`).send({ build: '1.0', environment: 'Staging' });
+  assert.equal(res.status, 409);
+
+  // Xét xong: gắn cờ a → chỉ a bắt buộc
   const s = createStory();
   const a = approvedTest(s, { acs: [s.acs[0]] });
-  const b = approvedTest(s, { acs: [s.acs[1]], title: 'Bắt buộc chọn thú cưng' });
-  changeRequirement(s, { description: 'Là chủ thú cưng, tôi muốn gửi yêu cầu bồi thường qua ứng dụng di động.' });
+  approvedTest(s, { acs: [s.acs[1]], title: 'Bắt buộc chọn thú cưng' });
+  changeRequirement(s, { description: desc });
+  assert.equal((await qa.post(`/api/stories/${s.id}/content-review`).send({ decision: 'FLAG', test_ids: [a.id] })).status, 200);
   const set = (await qa.post('/api/regressions').send({ story_id: s.id })).body;
-  assert.deepEqual(set.items.filter((i) => i.mandatory).map((i) => i.test_case_id).sort(), [a.id, b.id].sort());
+  assert.equal(set.content_pending, null);
+  assert.deepEqual(set.items.filter((i) => i.mandatory).map((i) => i.test_case_id), [a.id]);
 });
 
 test('IT-77 QĐ17: không gọi được AI thì hệ thống vẫn đưa ra danh sách test liên kết', async () => {
@@ -237,5 +253,203 @@ test('IT-77 QĐ17: không gọi được AI thì hệ thống vẫn đưa ra dan
   assert.equal(res.status, 201);
   assert.equal(res.body.aiAvailable, false);
   assert.deepEqual(res.body.items.map((i) => [i.test_case_id, i.origin]), [[a.id, 'LINKED']]);
-  assert.match(res.body.items[0].reason, /AC đã đổi/);
+  assert.match(res.body.items[0].reason, /tiêu chí đã đổi/);
+});
+
+test('IT-87 QĐ15: AI để trống AC nguồn khi AC của test đã bị bỏ thì hệ thống điền AC cũ của test đó, không báo lỗi định dạng', async () => {
+  const s = createStory();
+  const removed = s.acs[s.acs.length - 1];
+  const t = approvedTest(s, { acs: [removed] });
+  changeRequirement(s, { acceptance_criteria: s.acs.slice(0, -1).map((a) => `- ${a}`).join('\n') });
+  let prompt;
+  ai.setProvider({ name: 'fake', model: 'test', complete: async ({ user }) => {
+    prompt = user;
+    return JSON.stringify({ proposals: [{ type: 'CLARIFY', test_code: t.code, source_part: 'AC', source_ac: null, reason: 'AC này đã bị bỏ, hỏi PO có bỏ test không' }] });
+  } });
+  const res = await analyze(s);
+  ai.setProvider(new MockProvider());
+  assert.equal(res.status, 200);
+  assert.ok(prompt.includes(`AC của test này đã bị bỏ/sửa: ${removed}`));
+  const [p] = res.body.analysis.proposals;
+  assert.deepEqual([p.type, p.test_case_id, p.source_ac], ['CLARIFY', t.id, removed]);
+});
+
+test('IT-88 QĐ15: bấm phân tích lần hai khi còn đề xuất chờ thì bị từ chối, không tạo đề xuất trùng; Phân tích lại thì đề xuất chờ cũ chuyển Lỗi thời', async () => {
+  const qa = await as('qalead');
+  const s = createStory();
+  approvedTest(s, { acs: [s.acs[0]] });
+  changeRequirement(s, { acceptance_criteria: s.acceptance_criteria.replace(s.acs[0], `${s.acs[0]} (sửa)`) });
+  const first = (await analyze(s)).body.analysis;
+  assert.ok(first.proposals.length > 0);
+  const count = () => getDb().prepare("SELECT COUNT(*) n FROM ai_proposals WHERE story_id = ? AND status = 'PENDING'").get(s.id).n;
+  const before = count();
+
+  const again = await analyze(s);
+  assert.equal(again.status, 409);
+  assert.equal(again.body.details.code, 'PENDING_PROPOSALS');
+  assert.deepEqual(again.body.details.analysis_ids, [first.id]);
+  assert.equal(count(), before, 'không sinh thêm đề xuất trùng');
+
+  const redo = await qa.post(`/api/stories/${s.id}/analyze`).send({ replace: true });
+  assert.equal(redo.status, 200);
+  const old = getDb().prepare('SELECT status, note FROM ai_proposals WHERE analysis_id = ?').all(first.id);
+  assert.ok(old.every((p) => p.status === 'OUTDATED' && p.note === `Thay bằng lần phân tích lại #${redo.body.analysis.id}`));
+  assert.equal(count(), redo.body.analysis.proposals.length, 'chỉ còn đề xuất của lần phân tích mới');
+});
+
+test('IT-89 QĐ16: Đề xuất lại một đề xuất – AI chỉ xem lại đúng test đó, biết đề xuất cũ; bản cũ giữ để so sánh; chọn một bản thì các bản còn lại thành Lỗi thời', async () => {
+  const qa = await as('qalead');
+  const s = createStory();
+  const t1 = approvedTest(s, { acs: [s.acs[0]], title: 'Test AC1' });
+  approvedTest(s, { acs: [s.acs[1]], title: 'Test AC2' });
+  changeRequirement(s, { acceptance_criteria: s.acceptance_criteria.replace(s.acs[0], `${s.acs[0]} (sửa)`).replace(s.acs[1], `${s.acs[1]} (sửa)`) });
+  const first = (await analyze(s)).body.analysis.proposals;
+  const target = byTest(first, t1.id)[0];
+  assert.ok(target, 'có đề xuất cho test AC1');
+
+  let prompt;
+  const real = new MockProvider();
+  ai.setProvider({ name: 'spy', model: 'test', complete: async (req) => ((prompt = req), real.complete(req)) });
+  const res = await qa.post(`/api/proposals/${target.id}/redo`);
+  ai.setProvider(new MockProvider());
+  assert.equal(res.status, 200);
+  assert.match(prompt.system, new RegExp(`CHỈ đề xuất cho test ${t1.code}`));
+  assert.match(prompt.user, /<previous>[\s\S]*Lý do:[\s\S]*<\/previous>/);
+  assert.ok(res.body.proposals.length >= 1);
+  assert.ok(res.body.proposals.every((p) => p.test_case_id === t1.id && p.redo_of === target.id), 'chỉ đề xuất cho đúng test, gắn nhóm');
+  assert.equal(res.body.original.status, 'PENDING', 'bản cũ vẫn chờ để so sánh');
+  assert.equal((await (await as('tester')).post(`/api/proposals/${target.id}/redo`)).status, 403); // chỉ QA Lead
+
+  // Chọn bản mới → bản gốc (và bản khác cùng nhóm) thành Lỗi thời; đề xuất của test khác không bị ảnh hưởng
+  const chosen = res.body.proposals[0];
+  assert.equal((await qa.post(`/api/proposals/${chosen.id}/decision`).send({ decision: 'ACCEPT' })).body.status, 'ACCEPTED');
+  const orig = getDb().prepare('SELECT status, note FROM ai_proposals WHERE id = ?').get(target.id);
+  assert.deepEqual([orig.status, orig.note], ['OUTDATED', `Đã chọn đề xuất #${chosen.id}`]);
+  const others = first.filter((p) => p.test_case_id !== t1.id).map((p) => getDb().prepare('SELECT status FROM ai_proposals WHERE id = ?').get(p.id).status);
+  assert.ok(others.every((st) => st === 'PENDING'));
+  assert.equal((await qa.post(`/api/proposals/${target.id}/redo`)).status, 409, 'đề xuất đã xử lý thì không đề xuất lại');
+});
+
+test('IT-90 QĐ15: AI phân tích riêng một test gắn cờ – chỉ đề xuất cho test đó; không phân tích trùng; phân tích cả requirement bỏ qua test đã phân tích riêng', async () => {
+  const qa = await as('qalead');
+  const s = createStory();
+  const t1 = approvedTest(s, { acs: [s.acs[0]], title: 'Test AC1' });
+  const t2 = approvedTest(s, { acs: [s.acs[1]], title: 'Test AC2' });
+  changeRequirement(s, { acceptance_criteria: s.acceptance_criteria.replace(s.acs[0], `${s.acs[0]} (sửa)`).replace(s.acs[1], `${s.acs[1]} (sửa)`) });
+
+  let prompt;
+  const real = new MockProvider();
+  ai.setProvider({ name: 'spy', model: 'test', complete: async (req) => ((prompt = req), real.complete(req)) });
+  const one = await qa.post(`/api/testcases/${t1.id}/analyze`);
+  assert.equal(one.status, 200);
+  assert.match(prompt.system, new RegExp(`PHÂN TÍCH RIÊNG MỘT TEST: CHỈ đề xuất cho test ${t1.code}`));
+  assert.doesNotMatch(prompt.system, /ĐỀ XUẤT LẠI/);
+  const mine = one.body.analysis.proposals;
+  assert.ok(mine.length >= 1 && mine.every((p) => p.test_case_id === t1.id && p.scope_test === t1.id), 'chỉ đề xuất cho đúng test');
+
+  // Bấm lần hai: test đã có đề xuất chờ → từ chối, không gọi AI
+  const again = await qa.post(`/api/testcases/${t1.id}/analyze`);
+  assert.equal(again.status, 409);
+  assert.equal(again.body.details.code, 'TEST_PENDING');
+
+  // Phân tích cả requirement: không bị chặn bởi đề xuất phân tích riêng, bỏ qua t1, vẫn đề xuất cho t2
+  const all = await qa.post(`/api/stories/${s.id}/analyze`);
+  ai.setProvider(new MockProvider());
+  assert.equal(all.status, 200);
+  assert.match(prompt.system, new RegExp(`Các test ${t1.code} đã có đề xuất`));
+  assert.ok(all.body.analysis.proposals.every((p) => p.test_case_id !== t1.id), 'không đề xuất trùng cho t1');
+  assert.ok(all.body.analysis.proposals.some((p) => p.test_case_id === t2.id));
+  assert.deepEqual(all.body.skipped, [t1.code], "AI vẫn trả đề xuất cho t1 thì app bỏ đi");
+  const pendingT1 = getDb().prepare("SELECT COUNT(*) n FROM ai_proposals WHERE test_case_id = ? AND status = 'PENDING'").get(t1.id).n;
+  assert.equal(pendingT1, mine.length);
+
+  // Phân tích lại cả requirement: đề xuất phân tích riêng của t1 vẫn giữ
+  assert.equal((await qa.post(`/api/stories/${s.id}/analyze`).send({ replace: true })).status, 200);
+  assert.ok(mine.every((p) => getDb().prepare('SELECT status FROM ai_proposals WHERE id = ?').get(p.id).status === 'PENDING'));
+
+  // t2 đã có đề xuất từ phân tích cả requirement → nút riêng bị chặn; lọc đề xuất theo test
+  assert.equal((await qa.post(`/api/testcases/${t2.id}/analyze`)).status, 409);
+  const list = (await qa.get(`/api/proposals?test_case_id=${t1.id}&status=PENDING`)).body;
+  assert.deepEqual(list.map((p) => p.id).sort(), mine.map((p) => p.id).sort());
+
+  // Test không gắn cờ thì không phân tích riêng
+  const s2 = createStory();
+  const t3 = approvedTest(s2, { acs: [s2.acs[0]] });
+  changeRequirement(s2, { acceptance_criteria: s2.acceptance_criteria.replace(s2.acs[1], `${s2.acs[1]} (sửa)`) });
+  assert.equal((await qa.post(`/api/testcases/${t3.id}/analyze`)).status, 409);
+});
+
+test('IT-91 QĐ3, QĐ16: chấp nhận Cần sửa khi AC bị sửa nội dung → test nối sang AC mới; lần đổi sau của AC đó vẫn gắn cờ test', async () => {
+  const qa = await as('qalead');
+  const tax = (p) => `Trang Overview hiển thị Item total, Tax (${p}% của Item total, làm tròn 2 chữ số) và Total`;
+  const s = createStory({ acceptance_criteria: `Bắt buộc nhập First Name\n${tax(10)}\nBấm Finish thì hiển thị lời cảm ơn` });
+  const t = approvedTest(s, { acs: [s.acs[0], tax(10), s.acs[2]], title: 'Thanh toán thành công' });
+  changeRequirement(s, { acceptance_criteria: `Bắt buộc nhập First Name\n${tax(8)}\nBấm Finish thì hiển thị lời cảm ơn` });
+  const p = byTest((await analyze(s)).body.analysis.proposals, t.id).find((x) => x.type === 'UPDATE');
+  assert.ok(p, 'có đề xuất Cần sửa cho test');
+  // AC nguồn AI ghi bản cũ (10%) – trường hợp đã gặp với Gemini
+  getDb().prepare('UPDATE ai_proposals SET source_ac = ? WHERE id = ?').run(tax(10), p.id);
+  assert.equal((await qa.post(`/api/proposals/${p.id}/decision`).send({ decision: 'ACCEPT' })).body.status, 'ACCEPTED');
+  const linked = () => getDb().prepare('SELECT ac_text FROM test_case_acs WHERE test_case_id = ?').all(t.id).map((r) => r.ac_text);
+  assert.ok(linked().includes(tax(8)), 'nối sang AC thuế mới');
+  assert.ok(!linked().includes(tax(10)));
+  // Duyệt bản sửa, rồi AC thuế đổi tiếp 8% → 10%: test phải bị gắn cờ
+  await qa.post('/api/testcases/submit').send({ ids: [t.id] });
+  await qa.post(`/api/testcases/${t.id}/review`).send({ decision: 'APPROVED' });
+  changeRequirement(s, { acceptance_criteria: `Bắt buộc nhập First Name\n${tax(10)}\nBấm Finish thì hiển thị lời cảm ơn` });
+  assert.equal(getDb().prepare('SELECT needs_review FROM test_cases WHERE id = ?').get(t.id).needs_review, 1);
+});
+
+test('IT-92 QĐ16: xử lý cả nhóm Nên chạy lại một lần – chấp nhận thêm vào bộ regression; từ chối bắt buộc ghi chú; đề xuất đã xử lý báo riêng', async () => {
+  const qa = await as('qalead');
+  const s = createStory({ title: 'Story để gom Nên chạy lại' });
+  const tests = [0, 1, 2].map((i) => approvedTest(s, { acs: [s.acs[i % s.acs.length]], title: `Test ${i}` }));
+  changeRequirement(s, { title: 'Story để gom Nên chạy lại (đổi tiêu đề)' });
+  const reruns = (await analyze(s)).body.analysis.proposals.filter((p) => p.type === 'RERUN');
+  assert.ok(reruns.length >= 2, 'mock đề xuất Nên chạy lại cho các test khi tiêu đề đổi');
+  const [a, b, ...rest] = reruns.map((p) => p.id);
+
+  assert.equal((await qa.post('/api/proposals/decisions').send({ ids: [a], decision: 'REJECT' })).status, 400, 'từ chối phải ghi chú');
+  assert.equal((await (await as('tester')).post('/api/proposals/decisions').send({ ids: [a], decision: 'ACCEPT' })).status, 403);
+
+  const ok = await qa.post('/api/proposals/decisions').send({ ids: [a, ...rest], decision: 'ACCEPT' });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.done.length, 1 + rest.length);
+  assert.ok(ok.body.done.every((p) => p.status === 'ACCEPTED'));
+  const accepted = reruns.filter((p) => [a, ...rest].includes(p.id)).map((p) => p.test_case_id);
+  const inSet = getDb().prepare('SELECT DISTINCT i.test_case_id FROM regression_items i JOIN regression_sets r ON r.id = i.set_id WHERE r.story_id = ? AND i.removed = 0').all(s.id).map((r) => r.test_case_id);
+  assert.ok(accepted.every((t) => inSet.includes(t)), 'test được thêm vào bộ regression');
+
+  // a đã chấp nhận: báo riêng trong failed, b vẫn được từ chối
+  const rj = await qa.post('/api/proposals/decisions').send({ ids: [a, b], decision: 'REJECT', note: 'Không cần chạy lại' });
+  assert.equal(rj.status, 200);
+  assert.deepEqual(rj.body.done.map((p) => [p.id, p.status]), [[b, 'REJECTED']]);
+  assert.deepEqual(rj.body.failed.map((f) => f.id), [a]);
+  assert.ok(tests.length === 3);
+});
+
+test('IT-94 QĐ15–QĐ17: test đã chấp nhận đề xuất không bị phân tích lại (riêng hay cả requirement); chấp nhận Nên chạy lại khi chưa có bộ thì bộ mới có AI xếp ưu tiên', async () => {
+  const qa = await as('qalead');
+  const s = createStory();
+  const t1 = approvedTest(s, { acs: [s.acs[0]], title: 'Test AC1' });
+  const t2 = approvedTest(s, { acs: [s.acs[1]], title: 'Test AC2' });
+  approvedTest(s, { acs: [s.acs[2]], title: 'Test AC3' });
+  // Đổi cả tiêu đề để mock đề xuất Nên chạy lại cho test không gắn AC đổi
+  changeRequirement(s, { title: `${s.title} – bản mới`, acceptance_criteria: s.acceptance_criteria.replace(s.acs[0], `${s.acs[0]} (sửa)`).replace(s.acs[1], `${s.acs[1]} (sửa)`) });
+
+  const one = (await qa.post(`/api/testcases/${t1.id}/analyze`)).body.analysis.proposals[0];
+  assert.equal((await qa.post(`/api/proposals/${one.id}/decision`).send({ decision: 'ACCEPT' })).body.status, 'ACCEPTED');
+  const again = await qa.post(`/api/testcases/${t1.id}/analyze`);
+  assert.deepEqual([again.status, again.body.details.code], [409, 'TEST_ACCEPTED']);
+
+  const all = (await analyze(s)).body;
+  assert.ok(all.skipped.every((c) => c === t1.code));
+  assert.ok(all.analysis.proposals.every((p) => p.test_case_id !== t1.id));
+  assert.ok(all.analysis.proposals.some((p) => p.test_case_id === t2.id));
+
+  const rerun = all.analysis.proposals.find((p) => p.type === 'RERUN');
+  assert.ok(rerun, 'mock đề xuất Nên chạy lại cho test AC3');
+  assert.equal((await qa.post(`/api/proposals/${rerun.id}/decision`).send({ decision: 'ACCEPT' })).body.status, 'ACCEPTED');
+  const set = getDb().prepare("SELECT * FROM regression_sets WHERE story_id = ? AND status = 'DRAFT'").get(s.id);
+  assert.ok(set.ai_log_id, 'bộ tạo từ đề xuất cũng được AI xếp ưu tiên');
 });

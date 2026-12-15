@@ -8,6 +8,7 @@ const audit = require('../services/auditService');
 const params = require('../services/parameterService');
 const sprints = require('../services/sprintService');
 const jira = require('../services/jiraService');
+const runs = require('../services/runService');
 const config = require('../config');
 const { notFound, badRequest } = require('../utils/errors');
 
@@ -110,6 +111,7 @@ router.post('/projects/:id/jira-sync', requirePermission('jira:import'), async (
 });
 
 router.get('/projects/:id/members', (req, res) => res.json(jira.members(id(req))));
+router.get('/projects/:id/assignees', (req, res) => res.json(runs.assignees(id(req))));
 router.get('/projects/:id/sync-logs', (req, res) => {
   res.json(getDb().prepare('SELECT * FROM sync_logs WHERE project_id = ? ORDER BY id DESC LIMIT 20').all(id(req))
     .map((l) => ({ ...l, summary: l.summary ? JSON.parse(l.summary) : null })));

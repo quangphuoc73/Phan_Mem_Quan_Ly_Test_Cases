@@ -38,7 +38,32 @@ function getDb() {
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
   db.exec(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
+  upgrade(db);
   return db;
+}
+
+// Nâng cấp tại chỗ các cột thêm sau (CREATE TABLE IF NOT EXISTS không thêm cột cho bảng đã có)
+function upgrade(d) {
+  const propCols = d.prepare("SELECT name FROM pragma_table_info('ai_proposals')").all().map((c) => c.name);
+  if (!propCols.includes('redo_of')) d.exec('ALTER TABLE ai_proposals ADD COLUMN redo_of INTEGER');
+  const stCols = d.prepare("SELECT name FROM pragma_table_info('user_stories')").all().map((c) => c.name);
+  if (!stCols.includes('content_review')) {
+    d.exec('ALTER TABLE user_stories ADD COLUMN content_review INTEGER NOT NULL DEFAULT 0');
+    d.exec('ALTER TABLE user_stories ADD COLUMN content_from INTEGER');
+    // Test đang mang cờ kiểu cũ (tiêu đề/mô tả đổi gắn cờ từng test): bật cờ cấp requirement để QA Lead xét một lần
+    d.exec(`UPDATE user_stories SET content_review = 1, content_from = (SELECT MIN(t.req_version) FROM test_cases t
+      WHERE t.story_id = user_stories.id AND t.needs_review = 1 AND t.review_reason = 'CONTENT_CHANGED')
+      WHERE EXISTS (SELECT 1 FROM test_cases t WHERE t.story_id = user_stories.id AND t.needs_review = 1 AND t.review_reason = 'CONTENT_CHANGED')`);
+  }
+  const anaCols = d.prepare("SELECT name FROM pragma_table_info('impact_analyses')").all().map((c) => c.name);
+  if (!anaCols.includes('test_case_id')) d.exec('ALTER TABLE impact_analyses ADD COLUMN test_case_id INTEGER REFERENCES test_cases(id) ON DELETE CASCADE');
+  const cols = d.prepare("SELECT name FROM pragma_table_info('automation_scripts')").all().map((c) => c.name);
+  if (!cols.includes('tc_version')) {
+    d.exec('ALTER TABLE automation_scripts ADD COLUMN tc_version INTEGER');
+    // Script cũ: coi là sinh từ phiên bản hiện tại nếu test không sửa sau lần cập nhật script, còn lại để trống (phải sinh lại)
+    d.exec(`UPDATE automation_scripts SET tc_version = (SELECT t.version FROM test_cases t
+      WHERE t.id = automation_scripts.test_case_id AND t.status = 'APPROVED' AND t.updated_at <= automation_scripts.updated_at)`);
+  }
 }
 
 // Đường dẫn file CSDL cũ đã sao lưu (nếu lần khởi động này vừa nâng cấp), để server in thông báo

@@ -55,17 +55,20 @@ export function esc(v) {
 
 export const LABEL = {
   DRAFT: 'Nháp', PENDING_REVIEW: 'Chờ duyệt', APPROVED: 'Đã duyệt', RETURNED: 'Bị trả lại',
-  PASS: 'Pass', FAIL: 'Fail', BLOCKED: 'Blocked', AI: 'AI', MANUAL: 'Thủ công', AUTO: 'Tự động',
+  PASS: 'Đạt', FAIL: 'Không đạt', BLOCKED: 'Bị chặn', AI: 'AI', MANUAL: 'Thủ công', AUTO: 'Tự động',
   SUCCESS: 'Thành công', FAILED: 'Thất bại',
-  ADMIN: 'Admin', QA_LEAD: 'QA Lead', PO_BA: 'PO / BA', TESTER: 'Tester', DEVELOPER: 'Developer',
-  High: 'High', Medium: 'Medium', Low: 'Low', Positive: 'Positive', Negative: 'Negative', Edge: 'Edge',
+  ADMIN: 'Quản trị viên', QA_LEAD: 'Trưởng nhóm QA', PO_BA: 'PO / BA', TESTER: 'Kiểm thử viên', DEVELOPER: 'Lập trình viên',
+  High: 'Cao', Medium: 'Trung bình', Low: 'Thấp', Highest: 'Rất cao', Lowest: 'Rất thấp',
+  Positive: 'Hợp lệ', Negative: 'Không hợp lệ', Edge: 'Biên',
+  // Loại issue trên Jira (giá trị giữ nguyên, chỉ đổi chữ hiển thị)
+  Story: 'Yêu cầu người dùng', Task: 'Công việc', Bug: 'Lỗi',
   // BM1: trạng thái đồng bộ requirement
-  NORMAL: 'Bình thường', MISSING_AC: 'Thiếu AC', NEEDS_CHECK: 'Cần kiểm tra', ARCHIVED: 'Đã lưu trữ',
+  NORMAL: 'Bình thường', MISSING_AC: 'Thiếu tiêu chí', NEEDS_CHECK: 'Cần kiểm tra', ARCHIVED: 'Đã lưu trữ',
   NOT_FOUND: 'Jira báo không tìm thấy', TYPE_EXCLUDED: 'Không còn thuộc loại được đồng bộ',
   // QĐ3: lý do gắn cờ Cần xem lại
-  AC_CHANGED: 'AC đã đổi', AC_REMOVED: 'AC bị bỏ', CONTENT_CHANGED: 'Tiêu đề/mô tả đổi',
+  AC_CHANGED: 'Tiêu chí đã đổi', AC_REMOVED: 'Tiêu chí bị bỏ', CONTENT_CHANGED: 'Tiêu đề/mô tả đổi',
   // BM13: Test Run
-  OPEN: 'Đang mở', CLOSED: 'Đã đóng', NORMAL_RUN: 'Thường', RETEST: 'Kiểm thử lại', REGRESSION: 'Regression',
+  OPEN: 'Đang mở', CLOSED: 'Đã đóng', NORMAL_RUN: 'Thường', RETEST: 'Kiểm thử lại', REGRESSION: 'Hồi quy',
   // BM14, BM15: đề xuất AI
   UPDATE: 'Cần sửa', MISSING: 'Còn thiếu', RERUN: 'Nên chạy lại', CLARIFY: 'Cần làm rõ',
   PENDING: 'Chờ xử lý', ACCEPTED: 'Đã chấp nhận', REJECTED: 'Đã từ chối', OUTDATED: 'Lỗi thời',

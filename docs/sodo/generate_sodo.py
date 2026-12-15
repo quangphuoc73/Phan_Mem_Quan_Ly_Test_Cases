@@ -762,10 +762,10 @@ def bao_mat():
 @diagram('ThapKiemThu', 'Tháp kiểm thử')
 def thap():
     b = Board(1100, 560)
-    b.title('Tháp kiểm thử tự động: 140 test chạy trên CI', size=26)
+    b.title('Tháp kiểm thử tự động: 164 test chạy trên CI', size=26)
     b.trap(['E2E – Playwright (11)', 'luồng nghiệp vụ qua giao diện thật'], 290, 80, 520, 120, 100, 'ai', size=20)
-    b.trap(['API / tích hợp – supertest (85 + 11 mở rộng)', 'QĐ1–QĐ18, phân quyền, đồng bộ Jira,', 'Test Run, đề xuất AI, regression'], 190, 200, 720, 140, 100, 'proc', size=20)
-    b.trap(['Unit – node:test (33)', 'che PII, chống injection, so AC,', 'schema đề xuất, AI giả lập'], 90, 340, 920, 140, 100, 'done', size=20)
+    b.trap(['API / tích hợp – supertest (98 + 14 mở rộng)', 'QĐ1–QĐ18, phân quyền, đồng bộ Jira,', 'Test Run, đề xuất AI, regression'], 190, 200, 720, 140, 100, 'proc', size=20)
+    b.trap(['Unit – node:test (41)', 'che PII, chống injection, so AC,', 'schema đề xuất, AI giả lập'], 90, 340, 920, 140, 100, 'done', size=20)
     b.tag('Thêm 8 test Playwright mẫu (Page Object) trên saucedemo.com', 550, 520, size=18, bg=False, italic=True)
     return b
 
